@@ -1,0 +1,205 @@
+# CKLabs Haier Zigbee
+
+Native **ESP-IDF 5.5.4** firmware for an ESP32-C5 (development) or ESP32-H2
+(intended hardware), connecting a Haier air conditioner's Wi-Fi-module **UART**
+port to Zigbee. No Wi-Fi, cloud, Arduino, or ESPHome runtime is needed.
+
+- Manufacturer: **CKLabs** (Zigbee Basic `0x0004`).
+- Default model: **CKL-Haier-Zigbee** (Basic `0x0005`), changeable in the console.
+- Interactive console over the chip's native **USB Serial/JTAG** connection.
+- hOn and SmartAir2 transport from Pavlo Dudnytskyi's HaierProtocol; packet
+  mappings based on [haier-esphome](https://github.com/paveldn/haier-esphome).
+- Standard Zigbee Home Automation thermostat + fan-control server, endpoint 1;
+  mains-powered **router**, not a coordinator. Join an existing HA/Zigbee network.
+
+**Status:** initial firmware; compile/host-test results are not hardware validation.
+Verify the exact AC protocol, board wiring, and coordinator behavior on the bench.
+Only the basic climate controls below are implemented, not every ESPHome feature.
+
+Validated locally: ESP32-C5 and ESP32-H2 builds with ESP-IDF 5.5.4, plus the host
+tests with address and undefined-behavior sanitizers enabled. Nothing was flashed.
+
+## Wiring — read before connecting
+
+The Haier connector that looks like USB **does not speak USB**. Never plug a
+computer's USB cable into the AC's Wi-Fi port. The development board's real
+USB-C/native USB port is a separate connection for flashing and the console.
+If a board has two USB ports, use the native USB port, not the USB/UART bridge.
+
+1. Disconnect AC power before wiring. Work only on the low-voltage module port;
+   air conditioners contain hazardous mains voltages.
+2. Confirm the connector pinout and UART voltage with your exact AC. ESP GPIOs
+   are **3.3 V only**, not 5 V tolerant; level-shift if required.
+3. AC TX → ESP RX, AC RX → ESP TX, and a common ground. A USB-shaped Haier port
+   commonly uses D+ as AC TX and D− as AC RX, but **verify, don't assume**.
+4. Choose GPIOs from your board's schematic: avoid flash, boot-strapping, LEDs,
+   and other occupied pins. Native USB GPIOs are rejected by the console.
+5. Do not connect AC 5 V and PC USB 5 V together without a suitable power-isolation
+   design. During bench testing use a single safe supply and avoid backfeeding.
+
+UART1 is dedicated to the AC. Default baud is **9600, 8N1**, with no flow control.
+**Pins default to disabled (`-1`)**, so a first boot does not transmit on arbitrary
+GPIOs. The console works without an attached AC or Zigbee coordinator.
+
+## Build and flash
+
+Install ESP-IDF **v5.5.4**, including the RISC-V toolchain for your target. The
+Component Manager downloads the pinned Zigbee library **2.0.5** on first build.
+
+```sh
+. "$IDF_PATH/export.sh"
+idf.py -B build-c5 -DIDF_TARGET=esp32c5 build
+idf.py -B build-c5 -p /dev/cu.usbmodemXXXX flash
+```
+
+For H2 use a separate build directory **and sdkconfig file**:
+
+```sh
+idf.py -B build-h2 -DIDF_TARGET=esp32h2 -DSDKCONFIG=sdkconfig.h2 build
+idf.py -B build-h2 -DSDKCONFIG=sdkconfig.h2 -p /dev/cu.usbmodemXXXX flash
+```
+
+Default partition layout fits 2 MB flash. OTA updates are not implemented.
+`sdkconfig.defaults` selects native USB Serial/JTAG as the primary console;
+if using an existing sdkconfig, check that setting in `idf.py menuconfig`.
+
+## USB console / minicom
+
+```sh
+minicom -D /dev/cu.usbmodemXXXX -b 115200
+# Linux: typically /dev/ttyACM0
+```
+
+Disable **hardware and software flow control**, use 8N1, and leave local echo off.
+USB does not use the baud-rate setting electrically. Press Enter to get the
+`ckhaier>` prompt. `help` lists all commands (history and completion supported).
+Don't run minicom and `idf.py monitor` against the same port at the same time.
+
+First setup (replace the GPIO placeholders with real, safe GPIO numbers):
+
+```text
+config
+uart <TX_GPIO> <RX_GPIO> 9600
+protocol hon
+reboot
+ac status
+ac poll
+```
+
+Use `protocol smartair2` instead for older SmartAir2 units. Protocol is selected
+explicitly, not guessed. `uart off` disables AC communications after reboot.
+If a hOn unit needs a different status layout: `hon-layout 0 10 22` sets the
+header/control/sensors sizes. These are byte counts, as in the upstream project.
+
+Climate commands (require a recent, confirmed UART status before writes):
+
+```text
+ac power on
+ac power off
+ac mode cool
+ac mode heat
+ac mode auto
+ac mode dry
+ac mode fan
+ac temp 24.5
+ac fan auto
+ac fan low
+ac fan medium
+ac fan high
+ac swing off
+ac swing vertical
+ac swing horizontal
+ac swing both
+ac display off
+ac health on
+ac status
+```
+
+Setpoint range is **16–30 °C, in 0.5 °C steps**. Actual feature support depends
+on the AC. Auto fan is not supported in fan-only mode; entering that mode selects
+medium if the current speed is auto. SmartAir2 uses the normal swing-bit mapping,
+not the optional alternative upstream swing encoding.
+
+Writes are **queued**, not confirmation that the AC applied a change. Read `ac
+status` afterward. State comes only from received AC status, including changes
+made using the infrared remote. No commands are accepted before the first valid
+status or after 30 seconds without one. Controls are never restored automatically
+on boot; stale queued controls are discarded on connection loss.
+
+### Zigbee pairing and identity
+
+```text
+zigbee status
+zigbee join
+model "CKL-Haier-Bedroom"
+reboot
+```
+
+Enable pairing/permit-join in the coordinator before `zigbee join`. A factory-new
+adapter waits for this command; an already-paired adapter restores its network
+on reboot. Failed pairing is retried explicitly with `zigbee join`.
+
+Model names must be **1–32 printable ASCII bytes**. Names containing spaces need
+quotes. Model, UART, protocol, and layout settings persist in NVS and apply after
+`reboot`. Manufacturer is always `CKLabs`. Coordinators cache model identifiers:
+after changing one, removing and re-pairing the device may be required. Any custom
+Zigbee2MQTT fingerprint must also match the new model.
+
+To forget **only Zigbee network settings** and reboot:
+
+```text
+zigbee reset YES
+```
+
+This retains the model and UART settings. No full-flash erase is performed at
+startup; NVS errors are not silently repaired by deleting network credentials.
+
+## Home Assistant and other coordinators
+
+Endpoint **1**, HA profile `0x0104`, thermostat device `0x0301`:
+
+| Server cluster | Attributes / controls |
+| --- | --- |
+| Basic `0x0000` | Manufacturer and configurable model |
+| Identify `0x0003` | Standard Identify behavior; no board-specific identify LED |
+| Thermostat `0x0201` | Local temperature, system mode, occupied heating/cooling setpoint, 16–30 °C limits |
+| Fan Control `0x0202` | Off, low, medium, high, auto |
+
+Temperatures are ZCL signed hundredths of a degree Celsius. `SystemMode` supports
+off/auto/cool/heat/fan-only/dry. A Haier AC has **one target temperature**: heating
+and cooling setpoint writes both change it; both attributes reflect the confirmed
+target. This is not a two-setpoint/deadband thermostat. Fan Off powers off the AC;
+fan-speed writes alone do not turn it on. Local temperature becomes unknown
+(`0x8000`) when UART is offline; other values retain the last confirmed state.
+
+ZHA can use standard thermostat/fan clusters; actual discovery and supported-mode
+presentation still need hardware testing. **Zigbee2MQTT normally needs a device
+definition/external converter for a new model**; a model string alone does not
+make it a supported device. Bind thermostat/fan clusters and configure attribute
+reporting through the coordinator. Display, health, and swing are currently
+console-only, not custom Zigbee attributes. No Zigbee certification is claimed.
+
+## Tests
+
+Host tests require CMake and a C++17 compiler, not ESP-IDF or connected hardware:
+
+```sh
+cmake -S tests -B build-host -DHAIER_SANITIZE=ON
+cmake --build build-host
+ctest --test-dir build-host --output-on-failure
+```
+
+Tests cover both protocol layouts, control round trips, malformed/truncated
+status, extended hOn packets, temperature validation, fan-only restrictions,
+and upstream transport byte-stuffing/checksum/CRC handling.
+
+## Source layout
+
+- `main/ac_service.cpp`: UART owner task, handshake/polling, bounded command queue.
+- `components/haier/`: platform-independent packet codec and shared climate types.
+- `components/haier_protocol/upstream/`: pinned upstream transport and license.
+- `main/zigbee_device.c`: native Zigbee 2.x stack, identity, climate attributes.
+- `main/usb_console.c`: interactive USB commands.
+- `main/app_config.c`: validated persistent configuration.
+
+See [THIRD_PARTY.md](THIRD_PARTY.md) for source revisions and attribution.
