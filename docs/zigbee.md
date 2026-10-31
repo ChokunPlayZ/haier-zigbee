@@ -1,0 +1,143 @@
+# Zigbee interface
+
+Endpoint **1**, HA profile `0x0104`, thermostat device `0x0301`; mains-powered
+router. Standard thermostat `0x0201` and fan `0x0202` remain usable without a
+custom integration. Extra features use private cluster **`0xFC00`**, with ordinary
+ZCL frames and **no manufacturer-specific frame flag/code**. `CKLabs` is the
+Basic manufacturer string, not an allocated CSA manufacturer ID.
+
+Use `zigbee2mqtt/ckl-haier.mjs` for Zigbee2MQTT, or implement the following in a
+ZHA quirk/other coordinator. The external converter is API-tested with
+`zigbee-herdsman-converters` **26.108.1**; on-air behavior still needs testing.
+For custom model identifiers, edit the converter's `zigbeeModel` list.
+
+## Standard clusters
+
+- Thermostat: local temperature, system mode, occupied heating/cooling setpoints,
+  absolute/configurable 16–30 °C limits. Mode values:
+  `0=off, 1=auto, 3=cool, 4=heat, 7=fan-only, 8=dry`.
+- Both target attributes map to the **same** AC setpoint; there is no deadband or
+  independent heat/cool pair. Converter exposes one setpoint and listens to both.
+- Fan: `0=off (powers AC off), 1=low, 2=medium, 3=high, 5=auto`.
+  Fan-speed writes alone never power the AC on. Auto fan is rejected in fan-only.
+- Standard climate attributes are read-only in monitor mode.
+
+## Private attributes
+
+All are readable/reportable. **RW** values queue controls, not AC confirmation;
+UART feedback replaces them. **Action** attributes accept only boolean `true`
+and reset to `false` on publication. No control attribute is NVS-persisted.
+Writes fail while UART is offline, in monitor mode, or for unsupported values.
+
+| ID | Name | ZCL type / units | Access |
+| --- | --- | --- | --- |
+| `0000` | Protocol | enum8: 0=hOn, 1=SmartAir2 | R |
+| `0001` | UART online | bool; confirmed status within 30 s | R |
+| `0002` | Supported modes | bitmap16; bit positions = ZCL mode values | R |
+| `0003` | Supported swings | bitmap8; bits 0–3 | R |
+| `0004` | Supported presets | bitmap8; bits 0–4, filtered by protocol | R |
+| `0005` | Control method | enum8: 0=group, 1=single, 2=monitor | R |
+| `0010` | Swing | enum8: 0=off, 1=vertical, 2=horizontal, 3=both | RW |
+| `0011` | Display | bool | RW |
+| `0012` | Health | bool | RW |
+| `0013` | Preset | enum8: 0=none, 1=away, 2=boost, 3=sleep, 4=comfort | RW |
+| `0014` | Quiet | bool, hOn only | RW |
+| `0015` | Beeper preference | bool, hOn only; local command feedback setting | RW |
+| `0016` | Vertical airflow | enum8; hOn wire values below | RW |
+| `0017` | Horizontal airflow | enum8; hOn wire values below | RW |
+| `0018` | Cleaning status | enum8: 0=none, 1=self, 2=steri | R |
+| `0019` | Start self-clean | bool, hOn only | Action |
+| `001A` | Start steri-clean | bool, hOn group only | Action |
+| `001B` | Power toggle | bool | Action |
+| `001C` | Reset UART protocol | bool; allowed in monitor/offline too | Action |
+| `0020` | Humidity | uint16, 0.01 % | R |
+| `0021` | Outdoor temperature | int16, 0.01 °C | R |
+| `0022` | HVAC error code | uint8 | R |
+| `0030` | Indoor coil temperature | int16, 0.01 °C | R |
+| `0031` | Outdoor coil temperature | int16, 0.01 °C | R |
+| `0032` | Outdoor defrost temperature | int16, 0.01 °C | R |
+| `0033` | Outdoor in-air temperature | int16, 0.01 °C | R |
+| `0034` | Outdoor out-air temperature | int16, 0.01 °C | R |
+| `0035` | Power | uint16, W | R |
+| `0036` | Compressor frequency | uint16, Hz | R |
+| `0037` | Compressor current | uint16, 0.1 A | R |
+| `0038` | Expansion valve opening | uint16, 0–4095 = 0–100 % | R |
+| `0040` | Outdoor fan status | enum8: 0=off, 1=on, 2=unavailable | R |
+| `0041` | Defrost status | same | R |
+| `0042` | Compressor status | same | R |
+| `0043` | Indoor fan status | same | R |
+| `0044` | Four-way valve status | same | R |
+| `0045` | Indoor electric heating status | same | R |
+| `0050` | Active alarm count | uint8, `FF`=unavailable | R |
+| `0051` | Active alarms | bitmap64, alarm code N = bit N | R |
+| `0052` | Alarm-change sequence | uint32, wraps | R |
+| `0053` | Received valid-status sequence | uint32, wraps | R |
+| `0060` | Appliance name | character string, ≤8 bytes | R |
+| `0061` | Protocol version | character string, ≤8 bytes | R |
+| `0062` | Software version | character string, ≤8 bytes | R |
+| `0063` | Hardware version | character string, ≤8 bytes | R |
+| `0064` | Last valid raw status | octet string, ≤240 bytes, includes subcommand | R |
+| `0065` | Last custom-reply frame type | uint8 | R |
+| `0066` | Last custom-reply payload | octet string, ≤240 bytes | R |
+| `0067` | Custom-reply sequence | uint32, wraps | R |
+
+IDs are hexadecimal. Types use standard ZCL encodings and little-endian numeric
+values. This includes the alarm bitmap: raw UART byte 7 bit 0 becomes ZCL bit 0.
+An unknown alarm count invalidates the retained bitmap; do not interpret it as
+currently confirmed when offline. Version/name attributes retain the last learned
+values. SmartAir2 has no upstream extended sensors/alarms/metadata; those values
+remain unavailable/uninitialized. hOn-only writable attributes are omitted on
+SmartAir2; steri-clean is omitted in single mode. All other controls become
+read-only in monitor mode (except protocol reset).
+
+Unavailable measured temperatures use `0x8000`, uint16 sensors `0xFFFF`, uint8
+error/count `0xFF`, binary diagnostics `2`. Alarm snapshots expire after 120 s
+without an alarm reply/report. Last confirmed climate control values
+are retained offline; consult UART-online. Extended telemetry expires after 60 s.
+All sequences reset on reboot; they indicate snapshots, not durable event logs.
+
+Vertical values: `1=health-up, 2=max-up, 3=health-down, 4=up, 6=center, 8=down,
+10=max-down, 12=auto, 14=auto-special`. Horizontal: `0=center, 3=max-left, 4=left,
+5=right, 6=max-right, 7=auto`. Non-auto positions are remembered during the current
+session and reused when disabling swing. `auto-special` also counts as vertical
+swing. Actual supported angles depend on the AC.
+
+## Private commands
+
+Client-to-server, cluster-specific commands on `0xFC00`:
+
+- **`00` Poll**, no payload. Queues an immediate status request; also allowed
+  offline/monitor-only. Protocol handshake/cooldown may delay actual transmission.
+- **`01` Custom message**, payload `A5 FRAME_TYPE LENGTH DATA...`. `DATA` is a
+  ZCL octet string: 1-byte length followed by up to 240 bytes of raw Haier payload,
+  including any subcommand. `A5` is a required acknowledgement marker, not an
+  authentication mechanism. Standard Zigbee network security still applies.
+  Requires online UART and non-monitor mode. A successful ZCL default response
+  only means queued; watch custom-reply sequence/type/payload or native events.
+
+**Custom UART commands are expert-only and can modify or damage appliance
+settings.** They are not retried. A valid status must be received again before
+ordinary controls. Converter example (a status query, not a destructive command):
+
+```json
+{"custom_message":"01:4d01:YES"}
+```
+
+Other MQTT examples: `{"preset":"boost"}`, `{"vertical_airflow":"up"}`,
+`{"self_clean":true}`, `{"reset_protocol":true}`, `{"poll":true}`.
+
+## Reporting and coordination
+
+The supplied converter binds standard and private clusters, reads capabilities,
+and configures ordinary attributes with a 1 s minimum and 300 s maximum interval.
+Raw status/custom payloads and per-status sequence reporting are **opt-in** to
+avoid flooding the network or requiring fragmented reports. GET remains available;
+after custom-reply sequence changes, GET the reply type and payload. Private
+cluster reports reflect the firmware's 1-second publication task, not every UART
+packet/event. Configure raw reporting explicitly only if your coordinator handles
+large attributes correctly.
+
+Changing protocol, capability masks, or control method can alter the attribute
+set and converter exposes. Reboot firmware and reconfigure/re-interview the device;
+some coordinators may require removal/re-pairing. Model changes additionally
+require updating any matching external-converter model list.

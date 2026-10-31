@@ -16,6 +16,7 @@ typedef struct {
     int hon_header_size;
     int hon_control_size;
     int hon_sensors_size;
+    ac_options_t options;
 } app_config_t;
 
 #ifdef __cplusplus

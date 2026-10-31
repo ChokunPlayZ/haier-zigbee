@@ -1,0 +1,3 @@
+#pragma once
+inline int xTaskCreate(void (*)(void *), const char *, unsigned, void *, unsigned, void *) { return 1; }
+inline void vTaskDelay(unsigned) {}

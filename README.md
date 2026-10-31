@@ -14,7 +14,9 @@ port to Zigbee. No Wi-Fi, cloud, Arduino, or ESPHome runtime is needed.
 
 **Status:** initial firmware; compile/host-test results are not hardware validation.
 Verify the exact AC protocol, board wiring, and coordinator behavior on the bench.
-Only the basic climate controls below are implemented, not every ESPHome feature.
+The Haier controls, sensors, diagnostics, and protocol options from the pinned
+`haier-esphome` reference are implemented; see the [parity matrix](docs/parity.md)
+for protocol restrictions and intentional ESPHome/runtime differences.
 
 Validated locally: ESP32-C5 and ESP32-H2 builds with ESP-IDF 5.5.4, plus the host
 tests with address and undefined-behavior sanitizers enabled. Nothing was flashed.
@@ -112,13 +114,83 @@ ac swing horizontal
 ac swing both
 ac display off
 ac health on
+ac preset boost
+ac preset none
+ac quiet on
+ac beeper off
+ac vertical up
+ac horizontal left
+ac clean self
+ac clean steri
+ac power toggle
 ac status
+ac alarms
+ac raw
+ac reset
 ```
 
-Setpoint range is **16–30 °C, in 0.5 °C steps**. Actual feature support depends
+Setpoint range is **16–30 °C, in 0.5 °C steps** (whole degrees only with hOn
+single-parameter control). Actual feature support depends
 on the AC. Auto fan is not supported in fan-only mode; entering that mode selects
-medium if the current speed is auto. SmartAir2 uses the normal swing-bit mapping,
-not the optional alternative upstream swing encoding.
+the last confirmed manual fan-only speed (medium initially). Fan-only and climate
+fan speeds, and fixed airflow positions, are remembered separately during a session.
+Use `options alternative-swing on` for SmartAir2 units needing alternative swing encoding.
+
+Presets: hOn `none|away|boost|sleep`; SmartAir2 `none|away|boost|comfort`.
+Away is heating-only. hOn boost and quiet are unavailable in fan-only mode;
+non-empty presets require power on. Quiet, beeper, fixed airflow, cleaning,
+and extended diagnostics are hOn-only. Cleaning actions can run the appliance
+for a prolonged period: trigger only when it is safe to do so. Self-clean and
+steri-clean are distinct actions, not persistent switches. Steri-clean requires
+group control. A confirmed cleaning-to-idle transition queues power off, as upstream
+does; reconnecting to an idle AC never causes this action.
+
+### Protocol options
+
+```text
+options control group
+options control single
+options control monitor
+options alternative-swing on
+options big-data off
+options timeout 1000
+options poll 5000
+reboot
+```
+
+Set **one option per command**. Default control is `group`; `single` uses hOn
+`0x5Dxx` parameter writes for units that reject group packets. `monitor` rejects
+all appliance writes, including custom packets and cleaning, but still polls
+and acknowledges received messages. SmartAir2 ignores `single` and uses its
+normal group packet. Timeout range: 100–10000 ms; poll range: 2000–10000 ms.
+The transport retains its 2-second cooldown; intervals are not hard deadlines.
+
+`options modes MASK`, `options swings MASK`, and `options presets MASK` restrict
+controls and Zigbee2MQTT presentation. Masks are **decimal**; mode bits use the
+ZCL values above, swing bits are off/vertical/horizontal/both (0–3), and preset
+bits are none/away/boost/sleep/comfort (0–4). Defaults: `411`, `15`, `31`.
+Off/none bits must remain enabled. Protocol-inapplicable presets are filtered.
+Settings migrate automatically from v1 without erasing identity, wiring, or Zigbee
+credentials. No climate settings or cleaning actions are restored on startup.
+
+### Sensors and diagnostics
+
+`ac status` includes hOn humidity, outdoor temperature, power, compressor current
+and frequency, five coil/air/defrost temperatures, expansion valve opening, and
+six binary equipment diagnostics. Extended `0x4DFE` polling is enabled by default
+on one in three status polls; turn `big-data` off if your AC rejects it. Missing
+sensors are unavailable, not fabricated zero readings; extended readings expire
+after 60 seconds. hOn alarm bitmaps are polled every 60 seconds and unsolicited
+alarm starts/ends are logged with codes and descriptions. Appliance name and
+protocol/software/hardware versions come from the hOn handshake.
+
+`ac reset` restarts only the UART protocol handshake; it does not reboot or reset
+Zigbee. `ac raw` shows the last confirmed raw status. For expert diagnostics only,
+`ac custom 01 4d01 YES` queues a raw frame (type `01`, payload `4d01`); `-` sends
+an empty payload. **Arbitrary custom frames can change or damage appliance
+settings.** No automatic retries are performed. Replies are logged, and a new
+valid status is required before further controls. Native automation events are
+documented in [docs/parity.md](docs/parity.md).
 
 Writes are **queued**, not confirmation that the AC applied a change. Read `ac
 status` afterward. State comes only from received AC status, including changes
@@ -175,9 +247,19 @@ fan-speed writes alone do not turn it on. Local temperature becomes unknown
 ZHA can use standard thermostat/fan clusters; actual discovery and supported-mode
 presentation still need hardware testing. **Zigbee2MQTT normally needs a device
 definition/external converter for a new model**; a model string alone does not
-make it a supported device. Bind thermostat/fan clusters and configure attribute
-reporting through the coordinator. Display, health, and swing are currently
-console-only, not custom Zigbee attributes. No Zigbee certification is claimed.
+make it a supported device. This repository provides
+[`zigbee2mqtt/ckl-haier.mjs`](zigbee2mqtt/ckl-haier.mjs): copy it to your
+Zigbee2MQTT `data/external_converters/` directory, restart, and reconfigure the
+device. Add any custom model name to its `zigbeeModel` list. The converter binds
+thermostat/fan/private clusters and configures reporting, including the additional
+controls and diagnostics. It adapts exposes to protocol, control method, and
+capability masks. Reconfigure after changing these settings. Coordinator behavior
+has not been hardware-validated. ZHA needs a quirk for the extra features.
+
+Private cluster **`0xFC00`** exposes display, health, swing, presets, quiet, beeper,
+airflow, cleaning actions/status, telemetry, alarms, metadata, raw packets, and
+protocol reset. See the [Zigbee wire reference](docs/zigbee.md). No Zigbee
+certification or manufacturer-code allocation is claimed.
 
 ## Tests
 
@@ -189,9 +271,19 @@ cmake --build build-host
 ctest --test-dir build-host --output-on-failure
 ```
 
-Tests cover both protocol layouts, control round trips, malformed/truncated
-status, extended hOn packets, temperature validation, fan-only restrictions,
-and upstream transport byte-stuffing/checksum/CRC handling.
+Tests cover both protocol layouts, presets, airflow, cleaning trigger safety,
+single-parameter plans, capability filtering, extended sensors, alarms, metadata,
+v1 configuration migration, queue/failure/reconnection behavior, and upstream
+transport byte-stuffing/checksum/CRC handling. Service tests use a deterministic
+protocol/RTOS adapter; they are not hardware timing tests.
+
+Converter tests use the real `zigbee-herdsman-converters` APIs and mock endpoints
+(validated with version 26.108.1):
+
+```sh
+npm install --prefix build-host/converter-deps --no-audit --no-fund zigbee-herdsman-converters@26.108.1
+HAIER_ZHC_DIR="$PWD/build-host/converter-deps" node tests/test_converter.mjs
+```
 
 ## Source layout
 

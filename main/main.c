@@ -7,6 +7,7 @@
 void app_main(void) {
     // Do not silently erase NVS: it also holds the Zigbee network credentials.
     ESP_ERROR_CHECK(nvs_flash_init());
+    ESP_ERROR_CHECK(esp_event_loop_create_default());
     app_config_t config;
     ESP_ERROR_CHECK(app_config_load(&config));
     ESP_LOGI("main", "%s / %s", CKL_MANUFACTURER, config.model);
