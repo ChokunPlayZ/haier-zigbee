@@ -85,6 +85,13 @@ function hasClimateEntity(device, options) {
     return !isBasic(device, options) || profileOptions(device, options).climate_entity === true;
 }
 
+function temperatureStep(device, options) {
+    const step = profileOptions(device, options).temperature_step;
+    if (step !== undefined && step !== 0.5 && step !== 1) throw new Error('temperature_step must be 0.5 or 1');
+    // hOn single-parameter control cannot send half-degree targets, regardless of the option.
+    return cached(device, 0, 0) === 0 && cached(device, 5, 0) === 1 ? 1 : (step ?? 0.5);
+}
+
 function modeMask(device, options) {
     return cached(device, 2, 411) & (isBasic(device, options) ? 393 : 411); // basic: off/cool/fan_only/dry
 }
@@ -200,9 +207,14 @@ export const climateTo = {
             if (raw === undefined) throw new Error(`Unsupported fan: ${value}`);
             await entity.write('hvacFanCtrl', {fanMode: raw});
         } else {
-            const step = cached(meta.device, 0, 0) === 0 && cached(meta.device, 5, 0) === 1 ? 1 : 0.5;
-            if (typeof value !== 'number' || !Number.isFinite(value) || value < 16 || value > 30 || value % step !== 0)
+            const settings = profileOptions(meta.device, meta.options);
+            const step = temperatureStep(meta.device, settings);
+            if (typeof value !== 'number' || !Number.isFinite(value) || value < 16 || value > 30 ||
+                (settings.temperature_step !== 1 && value % step !== 0))
                 throw new Error(`Setpoint must be 16..30 C in ${step} C steps`);
+            // HomeKit can request fractional Celsius targets even with a whole-degree UI step.
+            // Validate the original range first; only explicit whole-degree mode opts into rounding.
+            if (settings.temperature_step === 1) value = Math.round(value);
             const attribute = key === 'occupied_heating_setpoint' ? 'occupiedHeatingSetpoint' : 'occupiedCoolingSetpoint';
             await entity.write('hvacThermostat', {[attribute]: Math.round(value * 100)});
         }
@@ -286,6 +298,7 @@ export const definition = {
         e.enum('swing_axis', ea.SET, ['vertical', 'horizontal', 'both']).withDescription('Legacy basic swing_mode: on requests only; default vertical. Use the independent swing switches for new automations.'),
         e.binary('room_temperature', ea.SET, true, false).withDescription('Use the AC-reported room temperature. Default false in basic, true in full. Not needed to control the AC.'),
         e.binary('climate_entity', ea.SET, true, false).withDescription('Basic profile: use an HA climate card instead of separate mode/target/swing controls. Default false; Z2M climate discovery creates a room-temperature placeholder even if the AC has no sensor.'),
+        e.enum('temperature_step', ea.SET, [0.5, 1]).withDescription('Target temperature step in °C. Set 1 for whole-degree models; fractional requests are rounded to the nearest whole degree (24.5 → 25). Default 0.5; hOn single control always requires whole degrees.'),
     ],
     onEvent: async (event) => {
         if (event.type === 'stop') { store.clearValue(event.data.ieeeAddr, 'ckl_haier_options'); return; }
@@ -302,7 +315,7 @@ export const definition = {
         const supportedModeMask = modeMask(device, options), swingMask = cached(device, 3, 15);
         const swings = properties.swing_mode[2].filter((_, i) => swingMask & (1 << i));
         const temperature = hasRoomTemperature(device, options);
-        const step = protocol === 0 && method === 1 ? 1 : 0.5;
+        const step = temperatureStep(device, options);
         const common = [
             e.binary('ac_power', rw, 'ON', 'OFF').withLabel('AC power').withDescription('ON selects Cool and powers on; OFF powers off. Not the power-consumption measurement.'),
             e.binary('ac_online', ea.STATE_GET, true, false).withCategory('diagnostic').withDescription('Recent confirmed AC UART status; false means UART setup/communication needs attention'),

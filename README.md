@@ -273,6 +273,23 @@ then restart Z2M and reconfigure the device. `swing_axis` only affects legacy
 `swing_horizontal`. `room_temperature` can be enabled only if your AC reports it.
 `climate_entity: true` optionally uses a climate card instead of separate controls;
 Z2M then adds a current-temperature placeholder, which stays unknown without a sensor.
+For a basic whole-degree AC exported through HA's **HomeKit Bridge**, set these
+options on the Z2M device and include its `climate.*` entity in the bridge:
+
+```yaml
+feature_profile: basic
+climate_entity: true
+room_temperature: false
+temperature_step: 1
+```
+
+`temperature_step: 1` advertises whole-degree targets and rounds fractional requests
+from HomeKit/MQTT to the nearest whole degree (`24.5 → 25`). The default is `0.5`;
+hOn single-parameter control always requires whole degrees. Copy the updated
+converter, restart Z2M, and reconfigure to refresh HA discovery; changing only this
+temperature option needs no firmware flash. HomeKit may still offer fractional
+values, but they are rounded before
+being sent to the AC.
 See [profile setup and troubleshooting](docs/zigbee.md#basic-and-full-profiles).
 
 The converter configures reporting and reads mode/target immediately, rather than
@@ -307,7 +324,8 @@ protocol/RTOS adapter; they are not hardware timing tests.
 
 Converter tests use the real `zigbee-herdsman-converters` APIs and mock endpoints,
 including external-definition preparation with dummy devices, device matching,
-real ZCL frame parsing/custom-cluster routing, profiles, and sensorless controls
+real ZCL frame parsing/custom-cluster routing, profiles, sensorless controls,
+whole-degree setpoints, fractional-request rounding, and temperature validation
 (validated with versions 26.108.1 and 26.115.1):
 
 ```sh

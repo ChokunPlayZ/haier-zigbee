@@ -140,6 +140,33 @@ unpolled and `null`; HA may show `—` and an unknown room-temperature entity.
 Power, target, and swing still work independently. The default separate-control
 presentation avoids this Z2M limitation without inventing data.
 
+For **HomeKit**, enable the climate entity and include the resulting `climate.*`
+entity in Home Assistant's **HomeKit Bridge**. For a basic AC that supports only
+whole-degree targets, set these options under its existing Z2M device entry (or
+in **Settings (specific)**):
+
+```yaml
+feature_profile: basic
+climate_entity: true
+room_temperature: false
+temperature_step: 1
+```
+
+**`temperature_step`** accepts `0.5` (default) or `1` and applies to both separate
+target controls and basic/full climate entities. With `1`, Z2M/HA advertise a
+whole-degree step. HomeKit may still request fractional Celsius values; the
+converter rounds them to the nearest whole degree before writing either setpoint
+(`24.25 → 24`, `24.5 → 25`). The original request must be a finite number within
+16–30 °C; out-of-range values are rejected, not clamped or rounded into range.
+Reported AC state is never rounded or optimistically replaced by the request.
+
+hOn single-parameter control always advertises/requires whole degrees, even with
+`temperature_step: 0.5`. Only an explicit `temperature_step: 1` enables rounding;
+without it, existing strict step validation is unchanged. Replace the converter,
+restart Z2M, and reconfigure to update HA discovery. No firmware flash is needed.
+Without a real room-temperature sensor, HomeKit may display a placeholder/default
+current temperature; this is not an actual measurement.
+
 Choose **`feature_profile: full`** to add heating, auto mode, health,
 steri-clean and expert diagnostics. Room-temperature
 reporting defaults to enabled in full, but can still be disabled explicitly.

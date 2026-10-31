@@ -50,6 +50,8 @@ for (const noDevice of [undefined, null, {}, {isDummyDevice: true}, {getEndpoint
     assert(defaults.some((item) => item.property === 'ac_online'));
     assert(defaults.some((item) => item.property === 'occupied_cooling_setpoint' && item.value_step === 0.5));
     assert.doesNotThrow(() => definition.exposes(noDevice, fullOptions));
+    assert(flattened(definition.exposes(noDevice, {climate_entity: true, temperature_step: 1}))
+        .some((item) => item.property === 'occupied_cooling_setpoint' && item.value_step === 1));
 }
 const externalName = 'ckl-haier.mjs';
 zhc.addExternalDefinition({...definition, externalConverterName: externalName});
@@ -149,6 +151,8 @@ for (const [vertical, horizontal] of [['vertical_airflow', 'horizontal_airflow']
         {vertical_airflow: 'down', horizontal_airflow: 'left'});
 assert.equal(decodeClimate({localTemp: 0}).local_temperature, undefined); // models with zero placeholders are not fake 0 C sensors
 assert.equal(decodeClimate({systemMode: 3}, {climate_entity: true}).local_temperature, null);
+// Never round a confirmed AC report just to match the configured UI step.
+assert.equal(decodeClimate({occupiedCoolingSetpoint: 2450}, {climate_entity: true, temperature_step: 1}).occupied_cooling_setpoint, 24.5);
 await powerTo.convertSet(endpoint, 'ac_power', 'ON', basicMeta);
 assert.deepEqual(calls.at(-1), ['write', 'hvacThermostat', {systemMode: 3}]);
 await powerTo.convertSet(endpoint, 'ac_power', 'OFF', basicMeta);
@@ -156,11 +160,14 @@ assert.deepEqual(calls.at(-1), ['write', 'hvacThermostat', {systemMode: 0}]);
 await climateTo.convertSet(endpoint, 'occupied_cooling_setpoint', 24.5, basicMeta);
 assert.deepEqual(calls.at(-1), ['write', 'hvacThermostat', {occupiedCoolingSetpoint: 2450}]);
 
+// The same step must reach standalone HA numbers and both basic/full climate entities.
+assert.deepEqual(definition.options.find((item) => item.property === 'temperature_step').values, [0.5, 1]);
+const temperatureProfiles = [{}, {climate_entity: true, room_temperature: false}, fullOptions];
 const setpoints = [['occupied_heating_setpoint', 'occupiedHeatingSetpoint'], ['occupied_cooling_setpoint', 'occupiedCoolingSetpoint']];
 // Decreases must send the absolute lower target, not a delta or an unchanged value.
 for (const [key, attribute] of setpoints) {
     for (const target of [26, 22, 21, 30, 16]) {
-        await climateTo.convertSet(endpoint, key, target, {device, options: {}});
+        await climateTo.convertSet(endpoint, key, target, {device, options: {temperature_step: 1}});
         assert.deepEqual(calls.at(-1), ['write', 'hvacThermostat', {[attribute]: target * 100}]);
         const thermostat = Zcl.Utils.getCluster('hvacThermostat');
         const write = Zcl.Frame.create(Zcl.FrameType.GLOBAL, Zcl.Direction.CLIENT_TO_SERVER, true, undefined, 3, 'write', 'hvacThermostat',
@@ -168,6 +175,66 @@ for (const [key, attribute] of setpoints) {
         const parsed = Zcl.Frame.fromBuffer(0x0201, write.header, write.toBuffer());
         assert.equal(parsed.payload[0].attrData, target * 100);
     }
+}
+for (const protocol of [0, 1]) {
+    cache.set(0, protocol);
+    for (const method of [0, 1, 2]) {
+        cache.set(5, method);
+        for (const profile of temperatureProfiles) {
+            for (const configuredStep of [undefined, 0.5, 1]) {
+                const options = {...profile, temperature_step: configuredStep};
+                const target = flattened(definition.exposes(device, options)).find((item) => item.property.endsWith('_setpoint'));
+                assert.equal(target.value_min, 16);
+                assert.equal(target.value_max, 30);
+                assert.equal(target.value_step, protocol === 0 && method === 1 ? 1 : (configuredStep ?? 0.5));
+                assert.equal(Boolean(target.access & 2), method !== 2);
+            }
+            for (const [key, attribute] of setpoints) {
+                const wholeMeta = {device, options: {...profile, temperature_step: 1}};
+                if (method === 2) {
+                    const before = calls.length;
+                    await assert.rejects(climateTo.convertSet(endpoint, key, 24.5, wholeMeta), /monitor-only/);
+                    assert.equal(calls.length, before);
+                    continue;
+                }
+                for (const [requested, expected] of [[16, 1600], [16.49, 1600], [16.5, 1700], [24, 2400],
+                    [24.25, 2400], [24.5, 2500], [24.99, 2500], [29.5, 3000], [30, 3000]]) {
+                    const before = calls.length;
+                    assert.equal(await climateTo.convertSet(endpoint, key, requested, wholeMeta), undefined); // no optimistic state
+                    assert.equal(calls.length, before + 1);
+                    assert.deepEqual(calls.at(-1), ['write', 'hvacThermostat', {[attribute]: expected}]);
+                }
+                // Reject before rounding: e.g. 15.99 must not become a valid 16 C write.
+                for (const value of [NaN, Infinity, -Infinity, '24', null, undefined, true, {}, [], 15.99, 30.01]) {
+                    const before = calls.length;
+                    await assert.rejects(climateTo.convertSet(endpoint, key, value, wholeMeta), /Setpoint must be/);
+                    assert.equal(calls.length, before);
+                }
+                for (const configuredStep of [undefined, 0.5]) {
+                    const halfMeta = {device, options: {...profile, temperature_step: configuredStep}};
+                    const before = calls.length;
+                    if (protocol === 0 && method === 1) {
+                        await assert.rejects(climateTo.convertSet(endpoint, key, 24.5, halfMeta), /1 C steps/);
+                        assert.equal(calls.length, before); // 0.5 cannot bypass the single-control restriction
+                    } else {
+                        await climateTo.convertSet(endpoint, key, 24.5, halfMeta);
+                        assert.deepEqual(calls.at(-1), ['write', 'hvacThermostat', {[attribute]: 2450}]);
+                    }
+                    const after = calls.length;
+                    await assert.rejects(climateTo.convertSet(endpoint, key, 24.25, halfMeta));
+                    assert.equal(calls.length, after); // default behavior remains strict
+                }
+            }
+        }
+    }
+}
+cache.set(0, 0); cache.set(5, 0);
+for (const temperature_step of [0, 0.25, 2, '1', null, NaN]) {
+    assert.throws(() => definition.exposes(device, {temperature_step}), /temperature_step must be/);
+    const before = calls.length;
+    await assert.rejects(climateTo.convertSet(endpoint, 'occupied_cooling_setpoint', 24, {device, options: {temperature_step}}),
+        /temperature_step must be/);
+    assert.equal(calls.length, before);
 }
 
 await assert.rejects(powerTo.convertSet(endpoint, 'ac_power', '', basicMeta));
@@ -364,6 +431,19 @@ let changed = 0;
 await definition.onEvent({type: 'deviceOptionsChanged', data: {device, options: {}, deviceExposesChanged: () => ++changed}});
 assert.equal(changed, 1);
 assert.deepEqual(flattened(definition.exposes(device)).map((item) => item.property), basicFeatures.map((item) => item.property));
+const homekitOptions = {feature_profile: 'basic', climate_entity: true, room_temperature: false, temperature_step: 1};
+await definition.onEvent({type: 'deviceOptionsChanged', data: {device, options: homekitOptions, deviceExposesChanged: () => ++changed}});
+assert.equal(changed, 2);
+assert(definition.exposes(device).some((item) => item.type === 'climate'));
+assert.equal(flattened(definition.exposes(device)).find((item) => item.property === 'occupied_cooling_setpoint').value_step, 1);
+await climateTo.convertSet(endpoint, 'occupied_cooling_setpoint', 24.5, {device}); // cached options fallback
+assert.deepEqual(calls.at(-1), ['write', 'hvacThermostat', {occupiedCoolingSetpoint: 2500}]);
+await climateTo.convertSet(endpoint, 'occupied_cooling_setpoint', 24.5, basicMeta); // explicit options override cache
+assert.deepEqual(calls.at(-1), ['write', 'hvacThermostat', {occupiedCoolingSetpoint: 2450}]);
+await definition.onEvent({type: 'stop', data: {ieeeAddr: device.ieeeAddr}});
+assert.equal(flattened(definition.exposes(device)).find((item) => item.property === 'occupied_cooling_setpoint').value_step, 0.5);
+await definition.onEvent({type: 'start', data: {device, options: homekitOptions}});
+assert.equal(flattened(definition.exposes(device)).find((item) => item.property === 'occupied_cooling_setpoint').value_step, 1);
 await definition.onEvent({type: 'stop', data: {ieeeAddr: device.ieeeAddr}});
 
 // Catch firmware/converter schema drift across every attribute, not just a few fixtures.
