@@ -218,12 +218,25 @@ static void test_presets_and_cleaning() {
 static void test_airflow_and_options() {
     auto hon = fixture(HAIER_HON);
     for (int position : {1, 2, 3, 4, 6, 8, 10, 12, 14}) {
-        auto state = round_trip(HAIER_HON, {AC_CMD_VERTICAL, position}, hon);
-        assert(state.vertical == position);
-        assert((state.swing & 1) == (position == 12 || position == 14));
+        for (int horizontal : {0, 4, 7}) {
+            auto packet = hon;
+            packet[9] = horizontal;
+            auto state = round_trip(HAIER_HON, {AC_CMD_VERTICAL, position}, packet);
+            assert(state.vertical == position && state.horizontal == horizontal);
+            assert((state.swing & 1) == (position == 12 || position == 14));
+            assert(!!(state.swing & 2) == (horizontal == 7));
+        }
     }
-    for (int position : {0, 3, 4, 5, 6, 7})
-        assert(round_trip(HAIER_HON, {AC_CMD_HORIZONTAL, position}, hon).horizontal == position);
+    for (int position : {0, 3, 4, 5, 6, 7}) {
+        for (int vertical : {4, 6, 12, 14}) {
+            auto packet = hon;
+            packet[3] = vertical;
+            auto state = round_trip(HAIER_HON, {AC_CMD_HORIZONTAL, position}, packet);
+            assert(state.horizontal == position && state.vertical == vertical);
+            assert(!!(state.swing & 2) == (position == 7));
+            assert((state.swing & 1) == (vertical == 12 || vertical == 14));
+        }
+    }
     haier::ControlOptions options;
     options.vertical = AC_VERTICAL_DOWN; options.horizontal = AC_HORIZONTAL_LEFT;
     auto state = round_trip(HAIER_HON, {AC_CMD_SWING, AC_SWING_OFF}, hon, options);
@@ -274,6 +287,13 @@ static void test_single_parameters() {
     assert(plan.size() == 2 && plan[1].subcommand == 0x5D0D && plan[1].data[1] == 1);
     assert(!haier::plan_control(HAIER_HON, AC_CONTROL_SINGLE, {AC_CMD_TEMPERATURE, 2350}, control, plan));
     assert(!haier::plan_control(HAIER_HON, AC_CONTROL_SINGLE, {AC_CMD_STERI_CLEAN, 1}, control, plan));
+    assert(!haier::plan_control(HAIER_HON, AC_CONTROL_SINGLE, {AC_CMD_ECO, 1}, control, plan));
+    for (auto kind : {AC_CMD_SWING_VERTICAL, AC_CMD_SWING_HORIZONTAL}) {
+        assert(haier::plan_control(HAIER_HON, AC_CONTROL_SINGLE, {kind, 1}, control, plan));
+        assert(plan.size() == 2); // only the selected axis, plus feedback preference
+        assert(plan[1].subcommand == (kind == AC_CMD_SWING_VERTICAL ? 0x5D03 : 0x5D0C));
+        assert(plan[1].data[1] == (kind == AC_CMD_SWING_VERTICAL ? 12 : 7));
+    }
     assert(!haier::plan_control(HAIER_HON, AC_CONTROL_MONITOR, {AC_CMD_POWER, 1}, control, plan));
     for (auto command : {ac_command_t{AC_CMD_MODE, AC_HEAT}, {AC_CMD_POWER, 0}, {AC_CMD_FAN, AC_FAN_LOW},
                          {AC_CMD_HEALTH, 1}, {AC_CMD_SWING, AC_SWING_BOTH}, {AC_CMD_QUIET, 1},
@@ -281,6 +301,62 @@ static void test_single_parameters() {
         assert(haier::plan_control(HAIER_HON, AC_CONTROL_SINGLE, command, control, plan));
         for (const auto &part : plan) assert((part.subcommand & 0xFF00) == 0x5D00 && part.data.size() == 2 && part.data[0] == 0);
     }
+}
+
+static void test_independent_swing_and_eco() {
+    for (auto variant : {HAIER_HON, HAIER_SMARTAIR2}) {
+        for (bool alternative : {false, true}) {
+            haier::ControlOptions options;
+            options.alternative_swing = alternative;
+            options.vertical = AC_VERTICAL_DOWN; options.horizontal = AC_HORIZONTAL_LEFT;
+            for (int initial = 0; initial < 4; ++initial) {
+                auto packet = fixture(variant);
+                ac_state_t state{};
+                std::vector<uint8_t> control, out;
+                assert(haier::decode_status(variant, {}, packet.data(), packet.size(), state, control, alternative));
+                assert(haier::encode_control(variant, {AC_CMD_SWING, initial}, control, out, options));
+                std::copy(out.begin(), out.end(), packet.begin() + 2);
+                // Preserve auto-special and exact fixed positions on the untouched hOn axis.
+                if (variant == HAIER_HON && (initial & 1)) packet[3] = AC_VERTICAL_AUTO_SPECIAL;
+                for (auto kind : {AC_CMD_SWING_VERTICAL, AC_CMD_SWING_HORIZONTAL}) {
+                    for (int on : {0, 1}) {
+                        auto updated = round_trip(variant, {kind, on}, packet, options);
+                        int axis = kind == AC_CMD_SWING_VERTICAL ? 1 : 2;
+                        assert(updated.swing == (on ? initial | axis : initial & ~axis));
+                        assert(haier::resolve_swing_command({kind, on}, static_cast<ac_swing_t>(initial)).value == updated.swing);
+                        assert(updated.mode == AC_COOL && updated.power && updated.fan == AC_FAN_AUTO);
+                        if (variant == HAIER_HON) {
+                            if (kind == AC_CMD_SWING_HORIZONTAL) assert(updated.vertical == (packet[3] & 15));
+                            else assert(updated.horizontal == (packet[9] & 7));
+                        }
+                    }
+                    assert(!haier::valid_command({kind, 2}));
+                }
+            }
+        }
+    }
+    auto packet = fixture(HAIER_HON);
+    packet[11] = 0x0F; // unrelated persistent byte-9 flags must survive
+    ac_state_t state{};
+    std::vector<uint8_t> control, out;
+    std::vector<haier::ControlPacket> plan;
+    assert(haier::decode_status(HAIER_HON, {}, packet.data(), packet.size(), state, control));
+    assert(haier::plan_control(HAIER_HON, AC_CONTROL_GROUP, {AC_CMD_ECO, 1}, control, plan));
+    assert(plan.size() == 1 && plan[0].subcommand == 0x6001 && plan[0].data[9] == 0x4F);
+    assert(!state.eco); // encoding never confirms a request
+    assert(round_trip(HAIER_HON, {AC_CMD_ECO, 1}, packet).eco);
+    packet[11] |= 0x40;
+    assert(!round_trip(HAIER_HON, {AC_CMD_ECO, 0}, packet).eco);
+    assert(round_trip(HAIER_HON, {AC_CMD_TEMPERATURE, 2300}, packet).eco);
+    assert(!haier::valid_command({AC_CMD_ECO, 2}));
+    ac_options_t caps{AC_CONTROL_GROUP, false, true, 1000, 5000, AC_ALL_MODES, AC_ALL_SWINGS, AC_ALL_PRESETS};
+    assert(haier::supported_command(HAIER_HON, caps, {AC_CMD_ECO, 1}));
+    assert(!haier::supported_command(HAIER_SMARTAIR2, caps, {AC_CMD_ECO, 1}));
+    caps.control_method = AC_CONTROL_SINGLE;
+    assert(!haier::supported_command(HAIER_HON, caps, {AC_CMD_ECO, 1}));
+    caps.control_method = AC_CONTROL_MONITOR;
+    assert(!haier::supported_command(HAIER_HON, caps, {AC_CMD_SWING_VERTICAL, 1}));
+    assert(!haier::supported_command(HAIER_HON, caps, {AC_CMD_ECO, 1}));
 }
 
 static void test_big_data() {
@@ -351,6 +427,7 @@ int main() {
     test_presets_and_cleaning();
     test_airflow_and_options();
     test_single_parameters();
+    test_independent_swing_and_eco();
     test_big_data();
     test_metadata_and_alarms();
     std::cout << "Haier codec and transport tests passed\n";

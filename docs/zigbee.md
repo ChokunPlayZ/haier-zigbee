@@ -43,15 +43,50 @@ standard thermostat attributes.
 
 ## Basic and full profiles
 
-The converter now defaults to **`feature_profile: basic`** for cooling-only models
-that do not report optional sensors or support advanced controls. This is a Z2M
-device option, **not a firmware change**. Replace the converter, restart Z2M, and
-reconfigure the device to refresh reporting and Home Assistant discovery.
+The converter defaults to **`feature_profile: basic`** for everyday cooling/drying/fan-only
+controls without optional sensors. The profile is a Z2M device option, but the new
+independent swing attributes and Eco control **also require updated firmware**.
+Build/flash the firmware, replace the converter, restart Z2M, and reconfigure the
+device to refresh reporting and Home Assistant discovery. No network reset is needed.
 
 Basic exposes:
 
-- Separate controls for **Off/Cool**, target temperature (16–30 °C), and swing
-  **off/on**. Heating, fan controls, presets, cleaning, and advanced sensors are hidden.
+- Separate controls for **Off/Cool/Dry/Fan-only**, target temperature (16–30 °C), and
+  **fan speed** (`low`, `medium`, `high`, `auto`; `off` powers off the AC).
+  Fan-only is `system_mode: fan_only`, not a fan speed. Entering it uses the last
+  confirmed manual fan-only speed (medium initially); auto fan is unavailable in
+  this mode. Fan-only support already exists in firmware: exposing it in basic
+  only needs the updated converter, a Z2M restart and device reconfigure.
+- Independent **Up/down swing** (`swing_vertical`) and **Side-to-side swing**
+  (`swing_horizontal`) switches. Each changes only its own axis; the firmware
+  preserves the other axis using the latest confirmed UART status, including
+  when both switches are queued before either is confirmed. Capability masks
+  restrict valid combinations; off/both-only units get a combined selector instead.
+- Independent **Up/down position** (`vertical_airflow`) and **Side-to-side position**
+  (`horizontal_airflow`) selectors, on hOn. These complement the swing switches,
+  not replace them. A fixed position stops swing on that axis only; `auto` starts
+  it (`auto_special` also enables vertical swing). The other axis is unchanged.
+  Disabling swing restores the last confirmed fixed position from this session.
+  Actual supported angles depend on the AC; these are named positions, not degrees.
+  Position control is already implemented in firmware, so adding it to basic only
+  requires updating the converter, restarting Z2M and reconfiguring.
+- **Turbo / sleep** through `preset: none|boost|sleep` (`boost` means Turbo;
+  sleep is hOn-only). Turbo and sleep are mutually exclusive presets, not fan
+  speeds. Non-empty presets require power on; `none` clears them. Heating-only away and
+  SmartAir2 comfort remain in full.
+- **Quiet**, **self-clean** (one-shot action), and **cleaning status**, on hOn.
+  Self-clean accepts only `true`, is never restored, and may run for a prolonged
+  period: trigger only when safe. Quiet is unavailable in fan-only mode.
+- **AC beeper** (`beeper`), on hOn: enables/disables command-feedback beeps.
+  This is a local preference applied to every control packet, not an AC-reported
+  setting; it defaults to enabled after adapter reboot. Both group and single
+  control support it. Adding it to basic only requires updating the converter,
+  restarting Z2M and reconfiguring; existing firmware already implements it.
+- **Eco**, using hOn's energy-saving status flag (`control[9]`, bit 6; zero-based).
+  Only hOn **group** control is supported: no single-parameter command is known.
+  This is not the heating-only away preset or an invented temperature offset.
+- **AC display light** (`display`): switches the AC unit's LED/temperature display,
+  not an adapter LED or a room light.
 - **AC power** (`ac_power`): **ON selects Cool and powers on; OFF powers off**.
   This is distinct from the full profile's **Power consumption** (`power`, watts),
   which is a read-only measurement and cannot turn the AC on.
@@ -65,17 +100,19 @@ devices:
   '0x00124b0000000001':
     friendly_name: Bedroom AC
     feature_profile: basic
-    swing_axis: vertical
     room_temperature: false
     climate_entity: false
 ```
 
-Use your device's IEEE address and keep its existing settings. `swing_axis` can be
-`vertical` (default), `horizontal`, or `both`; choose only what the AC supports.
-These options adapt presentation and commands, not the appliance's capabilities.
+Use your device's IEEE address and keep its existing settings. Features still
+depend on the appliance; the converter does not make unsupported hardware capable.
+`swing_axis: vertical|horizontal|both` is retained only for old `swing_mode: on`
+MQTT requests (default vertical). New automations should use the two axis switches.
+Combined `swing_mode` now reports **off/vertical/horizontal/both**, not off/on;
+climate cards use that selector and also retain the independent switches.
 
-**No room-temperature report is needed for power, target, or swing.** The basic
-profile uses a mode selector, target-temperature number, and swing selector rather
+**No room-temperature report is needed for any basic control.** The basic
+profile uses separate mode/target/fan controls and swing switches rather
 than a climate entity, so it creates no unknown room-temperature entity at all.
 It never substitutes a fake measurement or gates commands on room temperature.
 Set `room_temperature: true` only when the AC actually reports a valid measurement;
@@ -88,9 +125,10 @@ unpolled and `null`; HA may show `—` and an unknown room-temperature entity.
 Power, target, and swing still work independently. The default separate-control
 presentation avoids this Z2M limitation without inventing data.
 
-Choose **`feature_profile: full`** to restore the complete optional controls and
-diagnostics. Room-temperature reporting defaults to enabled in full, but can still
-be disabled explicitly. Restart Z2M after changing profile, then reconfigure so
+Choose **`feature_profile: full`** to add heating, auto mode, health,
+steri-clean and expert diagnostics. Room-temperature
+reporting defaults to enabled in full, but can still be disabled explicitly.
+Restart Z2M after changing profile, then reconfigure so
 reporting matches the chosen options. No re-pairing or firmware flashing is needed.
 
 For basic units rejecting extended UART requests, the existing USB console can
@@ -98,12 +136,16 @@ disable them and restrict appliance modes too:
 
 ```text
 options big-data off
-options modes 9
-options presets 1
+options modes 393
+options presets 13
 reboot
 ```
 
-`9` enables only Off/Cool and `1` only the none preset. This changes saved firmware
+`393` enables Off/Cool/Dry/Fan-only; `13` enables none/boost/sleep (sleep is hOn-only).
+If previously configured with `options modes 265`, fan-only remains disabled until
+you include its bit (`128`) in the firmware mask and reboot/reconfigure.
+For an off/cool-only unit without presets, use `options modes 9` and
+`options presets 1` instead. This changes saved firmware
 configuration but does not erase the Zigbee network. It is separate from the Z2M
 profile. Full protocol support remains available by restoring the other masks.
 
@@ -159,6 +201,9 @@ Writes fail while UART is offline, in monitor mode, or for unsupported values.
 | `001A` | Start steri-clean | bool, hOn group only | Action |
 | `001B` | Power toggle | bool | Action |
 | `001C` | Reset UART protocol | bool; allowed in monitor/offline too | Action |
+| `001D` | Up/down swing | bool; preserves side-to-side axis | RW |
+| `001E` | Side-to-side swing | bool; preserves up/down axis | RW |
+| `001F` | Eco | bool; hOn group only, energy-saving flag | RW |
 | `0020` | Humidity | uint16, 0.01 % | R |
 | `0021` | Outdoor temperature | int16, 0.01 °C | R |
 | `0022` | HVAC error code | uint8 | R |
@@ -196,7 +241,7 @@ An unknown alarm count invalidates the retained bitmap; do not interpret it as
 currently confirmed when offline. Version/name attributes retain the last learned
 values. SmartAir2 has no upstream extended sensors/alarms/metadata; those values
 remain unavailable/uninitialized. hOn-only writable attributes are omitted on
-SmartAir2; steri-clean is omitted in single mode. All other controls become
+SmartAir2; steri-clean and Eco are omitted in single mode. All other controls become
 read-only in monitor mode (except protocol reset).
 
 Unavailable measured temperatures use `0x8000`, uint16 sensors `0xFFFF`, uint8
@@ -232,18 +277,24 @@ ordinary controls. Converter example (a status query, not a destructive command)
 {"custom_message":"01:4d01:YES"}
 ```
 
-Basic MQTT examples: `{"ac_power":"ON"}`, `{"system_mode":"off"}`,
-`{"occupied_cooling_setpoint":24}`, `{"swing_mode":"on"}`.
+Basic MQTT examples: `{"ac_power":"ON"}`, `{"system_mode":"dry"}`, `{"system_mode":"fan_only"}`,
+`{"occupied_cooling_setpoint":24}`, `{"fan_mode":"medium"}`,
+`{"swing_vertical":true,"swing_horizontal":false}`, `{"preset":"boost"}`,
+`{"preset":"sleep"}`, `{"quiet":true}`, `{"eco":true}`, `{"display":false}`,
+`{"self_clean":true}` (protocol restrictions above apply).
 
-Full-profile MQTT examples: `{"preset":"boost"}`, `{"vertical_airflow":"up"}`,
-`{"self_clean":true}`, `{"reset_protocol":true}`, `{"poll":true}`.
+Basic position examples: `{"vertical_airflow":"up"}`, `{"horizontal_airflow":"left"}`.
+These can be combined, e.g. `{"vertical_airflow":"down","horizontal_airflow":"center"}`.
+
+Full-profile MQTT examples: `{"steri_clean":true}`,
+`{"reset_protocol":true}`, `{"poll":true}`.
 
 ## Reporting and coordination
 
-The supplied converter binds thermostat/private clusters, reads capabilities and
-the initial mode/target, and configures the selected profile's reporting. The
-basic profile does not read or configure room-temperature, fan, or advanced
-sensor reporting. Full additionally binds the fan cluster and configures optional
+The supplied converter binds thermostat/fan/private clusters, reads capabilities
+and the initial mode/target/fan, and configures the selected profile's reporting.
+Basic includes everyday control/cleaning feedback but does not read or configure
+room-temperature (unless opted in) or advanced sensors. Full adds optional
 attributes. Private reports use a 1 s minimum and 300 s maximum interval.
 Raw status/custom payloads and per-status sequence reporting are **opt-in** to
 avoid flooding the network or requiring fragmented reports. GET remains available;

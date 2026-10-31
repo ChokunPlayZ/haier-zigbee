@@ -5,9 +5,11 @@ Reference: `paveldn/haier-esphome` commit
 host-tested, **not verified on every appliance or on physical Zigbee hardware**.
 Protocol support never guarantees that a particular AC implements a feature.
 
-The Zigbee2MQTT converter defaults to a **basic** cooling-only profile to avoid
-advertising unsupported features. Select `feature_profile: full` for the optional
-controls and telemetry in this table; the underlying firmware support is unchanged.
+The Zigbee2MQTT converter defaults to a **basic** Cool/Dry/Fan-only profile with fan speed,
+independent swing axes and vane positions, Turbo/sleep presets, display light,
+quiet, beeper, self-clean and
+Eco where supported. Select `feature_profile: full` for heating, additional
+controls and telemetry. Protocol/capability restrictions apply in both profiles.
 See [basic/full profile setup](zigbee.md#basic-and-full-profiles).
 
 | Upstream Haier feature | hOn | SmartAir2 | Native interface |
@@ -19,6 +21,8 @@ See [basic/full profile setup](zigbee.md#basic-and-full-profiles).
 | Display and health switches/actions | Yes | Yes | Private cluster, console |
 | Presets | None, away, boost, sleep | None, away, boost, comfort | Private cluster, console |
 | Quiet switch | Yes | No upstream support | Private cluster, console |
+| Eco energy-saving flag | Group only | No known mapping | Private cluster, console; uses documented hOn `control[9]` bit 6 (zero-based), not away |
+| Independent up/down and side-to-side swing switches | Yes | Yes | Private cluster, console; merge against confirmed state at execution |
 | Beeper preference | Yes | No upstream support | Private cluster, console; local, applied to every control packet |
 | Fixed vertical/horizontal airflow | Yes | No upstream support | Private cluster, console; remembered positions restored when disabling swing |
 | Self-clean button/status | Yes | No upstream support | Private cluster, console |
@@ -61,6 +65,9 @@ See [basic/full profile setup](zigbee.md#basic-and-full-profiles).
   execution; it is rechecked against the then-confirmed packet and logged if rejected.
 - Single-parameter mode includes the documented sleep parameter `0x1B`, which
   upstream's group implementation uses but its single-parameter queue omits.
+- Eco extends upstream's public controls using its documented
+  `energy_saving_status` flag. No single-parameter ID or SmartAir2 mapping is
+  assumed. Actual appliance behavior still needs bench validation.
 - Extended defrost temperature uses the actual defrost field. Upstream currently
   accidentally reads the outdoor coil field twice; that defect is not reproduced.
 - Extended data is retained across normal status replies but expires after 60 s;

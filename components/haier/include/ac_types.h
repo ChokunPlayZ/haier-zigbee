@@ -20,7 +20,8 @@ typedef enum { AC_HORIZONTAL_CENTER = 0, AC_HORIZONTAL_MAX_LEFT = 3, AC_HORIZONT
 typedef enum { AC_CMD_POLL, AC_CMD_POWER, AC_CMD_MODE, AC_CMD_TEMPERATURE, AC_CMD_FAN,
                AC_CMD_DISPLAY, AC_CMD_HEALTH, AC_CMD_SWING, AC_CMD_PRESET, AC_CMD_QUIET,
                AC_CMD_BEEPER, AC_CMD_VERTICAL, AC_CMD_HORIZONTAL, AC_CMD_SELF_CLEAN,
-               AC_CMD_STERI_CLEAN, AC_CMD_TOGGLE, AC_CMD_RESET_PROTOCOL } ac_command_kind_t;
+                AC_CMD_STERI_CLEAN, AC_CMD_TOGGLE, AC_CMD_RESET_PROTOCOL,
+                AC_CMD_SWING_VERTICAL, AC_CMD_SWING_HORIZONTAL, AC_CMD_ECO } ac_command_kind_t;
 
 #define AC_ALL_MODES ((1U << AC_OFF) | (1U << AC_AUTO) | (1U << AC_COOL) | (1U << AC_HEAT) | (1U << AC_FAN) | (1U << AC_DRY))
 #define AC_ALL_PRESETS 0x1FU
@@ -58,6 +59,7 @@ typedef struct {
     bool display;
     bool health;
     bool quiet;
+    bool eco; // hOn group control: energy_saving_status, not the heating-only away preset
     ac_preset_t preset;
     ac_cleaning_t cleaning;
     uint8_t vertical;

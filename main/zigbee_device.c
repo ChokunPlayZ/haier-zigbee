@@ -35,6 +35,9 @@ static const extra_control_t extra_controls[] = {
     {CKL_ATTR_STERI_CLEAN, EZB_ZCL_ATTR_TYPE_BOOL, AC_CMD_STERI_CLEAN},
     {CKL_ATTR_TOGGLE, EZB_ZCL_ATTR_TYPE_BOOL, AC_CMD_TOGGLE},
     {CKL_ATTR_RESET, EZB_ZCL_ATTR_TYPE_BOOL, AC_CMD_RESET_PROTOCOL},
+    {CKL_ATTR_SWING_VERTICAL, EZB_ZCL_ATTR_TYPE_BOOL, AC_CMD_SWING_VERTICAL},
+    {CKL_ATTR_SWING_HORIZONTAL, EZB_ZCL_ATTR_TYPE_BOOL, AC_CMD_SWING_HORIZONTAL},
+    {CKL_ATTR_ECO, EZB_ZCL_ATTR_TYPE_BOOL, AC_CMD_ECO},
 };
 
 static ezb_zcl_status_t command_result(esp_err_t err) {
@@ -161,9 +164,9 @@ static void create_extra_cluster(ezb_af_ep_desc_t endpoint) {
     for (unsigned i = 0; i < sizeof(extra_controls) / sizeof(extra_controls[0]); ++i) {
         ac_command_kind_t cmd = extra_controls[i].command;
         bool hon_only = cmd == AC_CMD_QUIET || cmd == AC_CMD_BEEPER || cmd == AC_CMD_VERTICAL ||
-                        cmd == AC_CMD_HORIZONTAL || cmd == AC_CMD_SELF_CLEAN || cmd == AC_CMD_STERI_CLEAN;
+                        cmd == AC_CMD_HORIZONTAL || cmd == AC_CMD_SELF_CLEAN || cmd == AC_CMD_STERI_CLEAN || cmd == AC_CMD_ECO;
         if (protocol == HAIER_SMARTAIR2 && hon_only) continue;
-        if (method == AC_CONTROL_SINGLE && cmd == AC_CMD_STERI_CLEAN) continue;
+        if (method == AC_CONTROL_SINGLE && (cmd == AC_CMD_STERI_CLEAN || cmd == AC_CMD_ECO)) continue;
         add_extra(cluster, extra_controls[i].id, extra_controls[i].type, &zero,
                   method != AC_CONTROL_MONITOR || cmd == AC_CMD_RESET_PROTOCOL);
     }
@@ -259,10 +262,13 @@ static void publish_extra(const ac_state_t *s, const ac_diagnostics_t *d) {
     extra_u8(CKL_ATTR_ONLINE, s->online);
     if (s->valid) {
         extra_u8(CKL_ATTR_SWING, s->swing); extra_u8(CKL_ATTR_DISPLAY, s->display);
+        extra_u8(CKL_ATTR_SWING_VERTICAL, !!(s->swing & AC_SWING_VERTICAL));
+        extra_u8(CKL_ATTR_SWING_HORIZONTAL, !!(s->swing & AC_SWING_HORIZONTAL));
         extra_u8(CKL_ATTR_HEALTH, s->health); extra_u8(CKL_ATTR_PRESET, s->preset);
         extra_u8(CKL_ATTR_CLEANING, s->cleaning);
         if (active_config.protocol == HAIER_HON) {
             extra_u8(CKL_ATTR_QUIET, s->quiet); extra_u8(CKL_ATTR_BEEPER, d->beeper);
+            if (active_config.options.control_method != AC_CONTROL_SINGLE) extra_u8(CKL_ATTR_ECO, s->eco);
             extra_u8(CKL_ATTR_VERTICAL, s->vertical); extra_u8(CKL_ATTR_HORIZONTAL, s->horizontal);
         }
     }
@@ -301,7 +307,7 @@ static void publish_extra(const ac_state_t *s, const ac_diagnostics_t *d) {
     set_attribute(CKL_HAIER_CLUSTER, CKL_ATTR_CUSTOM_SEQUENCE, (void *)&d->custom_reply_sequence);
     for (unsigned i = 0; i < sizeof(extra_controls) / sizeof(extra_controls[0]); ++i) {
         uint16_t id = extra_controls[i].id;
-        if (id < CKL_ATTR_SELF_CLEAN) continue;
+        if (id < CKL_ATTR_SELF_CLEAN || id > CKL_ATTR_RESET) continue;
         if (active_config.protocol == HAIER_SMARTAIR2 && id <= CKL_ATTR_STERI_CLEAN) continue;
         if (active_config.options.control_method == AC_CONTROL_SINGLE && id == CKL_ATTR_STERI_CLEAN) continue;
         extra_u8(id, 0); // action writes are pulses, never persistent requested state

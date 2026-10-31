@@ -148,8 +148,8 @@ static int ac_command(int argc, char **argv) {
         ac_diagnostics_t d = ac_get_diagnostics();
         const char *presets[] = {"none", "away", "boost", "sleep", "comfort"};
         const char *cleaning[] = {"none", "self-clean", "steri-clean"};
-        printf("Preset=%s quiet=%s beeper(preference)=%s cleaning=%s vertical=%u horizontal=%u\n",
-               presets[state.preset], state.quiet ? "on" : "off", d.beeper ? "on" : "off", cleaning[state.cleaning], state.vertical, state.horizontal);
+        printf("Preset=%s quiet=%s eco=%s beeper(preference)=%s cleaning=%s vertical=%u horizontal=%u\n",
+               presets[state.preset], state.quiet ? "on" : "off", state.eco ? "on" : "off", d.beeper ? "on" : "off", cleaning[state.cleaning], state.vertical, state.horizontal);
         if (state.sensors_valid & AC_SENSOR_HUMIDITY) printf("Humidity=%u %%\n", state.humidity);
         if (state.sensors_valid & AC_SENSOR_OUTDOOR) printf("Outdoor=%.2f C\n", state.outdoor_temperature / 100.0);
         if (state.sensors_valid & AC_SENSOR_BIG_DATA) {
@@ -201,9 +201,12 @@ static int ac_command(int argc, char **argv) {
     }
     else if (argc != 3) return result(ESP_ERR_INVALID_ARG);
     else if (!strcmp(argv[1], "power") || !strcmp(argv[1], "display") || !strcmp(argv[1], "health") ||
-             !strcmp(argv[1], "quiet") || !strcmp(argv[1], "beeper")) {
+             !strcmp(argv[1], "quiet") || !strcmp(argv[1], "beeper") || !strcmp(argv[1], "eco") ||
+             !strcmp(argv[1], "swing-vertical") || !strcmp(argv[1], "swing-horizontal")) {
         command.kind = !strcmp(argv[1], "power") ? AC_CMD_POWER : !strcmp(argv[1], "display") ? AC_CMD_DISPLAY :
-                       !strcmp(argv[1], "quiet") ? AC_CMD_QUIET : !strcmp(argv[1], "beeper") ? AC_CMD_BEEPER : AC_CMD_HEALTH;
+                       !strcmp(argv[1], "quiet") ? AC_CMD_QUIET : !strcmp(argv[1], "beeper") ? AC_CMD_BEEPER :
+                       !strcmp(argv[1], "eco") ? AC_CMD_ECO : !strcmp(argv[1], "swing-vertical") ? AC_CMD_SWING_VERTICAL :
+                       !strcmp(argv[1], "swing-horizontal") ? AC_CMD_SWING_HORIZONTAL : AC_CMD_HEALTH;
         if (!strcmp(argv[2], "on")) command.value = 1;
         else if (!strcmp(argv[2], "off")) command.value = 0;
         else return result(ESP_ERR_INVALID_ARG);
@@ -278,7 +281,7 @@ esp_err_t usb_console_start(const app_config_t *config) {
         {.command = "uart", .help = "uart TX RX [9600|19200|115200] | uart off; use safe board GPIOs", .func = uart_command},
         {.command = "hon-layout", .help = "hon-layout HEADER CONTROL SENSORS; defaults: 0 10 22", .func = layout_command},
         {.command = "options", .help = "options [control group|single|monitor; alternative-swing/big-data on|off; timeout 100..10000; poll 2000..10000; modes/swings/presets DECIMAL_MASK] (one setting at a time; reboot)", .func = options_command},
-        {.command = "ac", .help = "ac status|poll|raw|alarms|reset; ac power on|off|toggle; ac display/health/quiet/beeper on|off; ac mode off|auto|cool|heat|fan|dry; ac temp 16..30; ac fan auto|low|medium|high; ac swing off|vertical|horizontal|both; ac preset none|away|boost|sleep|comfort; ac vertical/horizontal POSITION; ac clean self|steri; ac custom TYPE_HEX PAYLOAD_HEX_OR_- YES", .func = ac_command},
+        {.command = "ac", .help = "ac status|poll|raw|alarms|reset; ac power on|off|toggle; ac display/health/quiet/eco/beeper on|off; ac swing-vertical/swing-horizontal on|off; ac mode off|auto|cool|heat|fan|dry; ac temp 16..30; ac fan auto|low|medium|high; ac swing off|vertical|horizontal|both; ac preset none|away|boost|sleep|comfort; ac vertical/horizontal POSITION; ac clean self|steri; ac custom TYPE_HEX PAYLOAD_HEX_OR_- YES", .func = ac_command},
         {.command = "zigbee", .help = "zigbee status|join|reset YES", .func = zigbee_command},
         {.command = "reboot", .help = "Restart and apply saved configuration", .func = reboot_command},
     };

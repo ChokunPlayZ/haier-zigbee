@@ -54,6 +54,8 @@ esp_err_t ac_submit(ac_command_t command) {
     if (!commands) return ESP_ERR_INVALID_STATE;
     if (!haier::supported_command(config.protocol, config.options, command)) return ESP_ERR_NOT_SUPPORTED;
     ac_state_t current = ac_get_state();
+    if (!haier::supported_command(config.protocol, config.options, haier::resolve_swing_command(command, current.swing)))
+        return ESP_ERR_NOT_SUPPORTED;
     if (command.kind != AC_CMD_POLL && command.kind != AC_CMD_RESET_PROTOCOL && !current.online) return ESP_ERR_INVALID_STATE;
     if (command.kind == AC_CMD_FAN && command.value == AC_FAN_AUTO && current.mode == AC_FAN)
         return ESP_ERR_INVALID_ARG;
@@ -336,7 +338,10 @@ public:
                     send(HaierMessage(static_cast<FrameType>(request.frame_type), request.data, request.size));
                     return;
                 }
-                if (haier::plan_control(config.protocol, config.options.control_method, command, control_, plan_, control_options_)) {
+                // An axis toggle stays relative in the queue; recheck its resulting mask after prior replies.
+                if (haier::supported_command(config.protocol, config.options,
+                        haier::resolve_swing_command(command, ac_get_state().swing)) &&
+                    haier::plan_control(config.protocol, config.options.control_method, command, control_, plan_, control_options_)) {
                     if (command.kind == AC_CMD_BEEPER) {
                         control_options_.beeper = command.value;
                         portENTER_CRITICAL(&state_lock);

@@ -104,6 +104,7 @@ static void test_single_failure_and_monitor() {
     protocol.unsolicited(FrameType::STATUS, status_packet());
     assert(ac_submit({AC_CMD_TEMPERATURE, 2250}) == ESP_ERR_NOT_SUPPORTED);
     assert(ac_submit({AC_CMD_STERI_CLEAN, 1}) == ESP_ERR_NOT_SUPPORTED);
+    assert(ac_submit({AC_CMD_ECO, 1}) == ESP_ERR_NOT_SUPPORTED);
     assert(ac_submit({AC_CMD_TEMPERATURE, 2200}) == ESP_OK);
     aircon.loop();
     assert(protocol.sent.back().get_sub_command() == 0x5D16);
@@ -142,6 +143,7 @@ static void test_smartair_service() {
     protocol.reply(FrameType::STATUS, packet);
     assert(ac_get_state().swing == AC_SWING_HORIZONTAL && ac_get_state().online);
     assert(ac_submit({AC_CMD_QUIET, 1}) == ESP_ERR_NOT_SUPPORTED);
+    assert(ac_submit({AC_CMD_ECO, 1}) == ESP_ERR_NOT_SUPPORTED);
     assert(ac_submit({AC_CMD_PRESET, AC_PRESET_SLEEP}) == ESP_ERR_NOT_SUPPORTED);
     assert(ac_submit({AC_CMD_PRESET, AC_PRESET_COMFORT}) == ESP_OK);
     aircon.loop();
@@ -150,7 +152,67 @@ static void test_smartair_service() {
     vQueueDelete(commands); commands = nullptr;
 }
 
+static void test_queued_axis_controls() {
+    state = {}; diagnostics = {}; diagnostics.beeper = true;
+    auto c = settings();
+    assert(ac_service_start(&c) == ESP_OK);
+    Aircon aircon;
+    auto &protocol = *ProtocolHandler::last;
+    auto packet = status_packet();
+    protocol.unsolicited(FrameType::STATUS, packet);
+    aircon.loop();
+    assert(protocol.sent.back().get_frame_type() == FrameType::GET_ALARM_STATUS);
+    protocol.reply(FrameType::GET_ALARM_STATUS_RESPONSE, std::vector<uint8_t>(10));
+    // Queue both before either has been confirmed; the second must preserve the first.
+    assert(ac_submit({AC_CMD_SWING_VERTICAL, 1}) == ESP_OK);
+    assert(ac_submit({AC_CMD_SWING_HORIZONTAL, 1}) == ESP_OK);
+    for (auto expected : {AC_SWING_VERTICAL, AC_SWING_BOTH}) {
+        aircon.loop();
+        const auto &sent = protocol.sent.back();
+        assert(sent.get_sub_command() == 0x6001);
+        std::copy(sent.get_data(), sent.get_data() + 10, packet.begin() + 2);
+        protocol.reply(FrameType::STATUS, packet);
+        assert(ac_get_state().swing == expected);
+    }
+    assert(ac_submit({AC_CMD_SWING_VERTICAL, 0}) == ESP_OK);
+    aircon.loop();
+    const auto &sent = protocol.sent.back();
+    assert(sent.get_data()[1] == AC_VERTICAL_CENTER && sent.get_data()[7] == AC_HORIZONTAL_AUTO);
+    std::copy(sent.get_data(), sent.get_data() + 10, packet.begin() + 2);
+    protocol.reply(FrameType::STATUS, packet);
+    config.options.supported_swings = 5; // off/horizontal only
+    assert(ac_submit({AC_CMD_SWING_VERTICAL, 1}) == ESP_ERR_NOT_SUPPORTED);
+    assert(ac_submit({AC_CMD_SWING_HORIZONTAL, 0}) == ESP_OK);
+    // Recheck the resulting combination at execution, after remote-originated changes.
+    config.options.supported_swings = 11; // off/vertical/both, but not horizontal alone
+    packet[3] = AC_VERTICAL_AUTO;
+    protocol.unsolicited(FrameType::STATUS, packet);
+    assert(ac_submit({AC_CMD_SWING_VERTICAL, 0}) == ESP_ERR_NOT_SUPPORTED);
+    aircon.loop(); // queued horizontal-off is valid and preserves vertical
+    assert(protocol.sent.back().get_data()[1] == AC_VERTICAL_AUTO);
+    assert(protocol.sent.back().get_data()[7] == AC_HORIZONTAL_CENTER);
+    protocol.reply(FrameType::STATUS, packet);
+    assert(ac_submit({AC_CMD_ECO, 1}) == ESP_OK);
+    aircon.loop();
+    assert(protocol.sent.back().get_data()[9] & 0x40);
+    assert(!ac_get_state().eco);
+    std::copy(protocol.sent.back().get_data(), protocol.sent.back().get_data() + 10, packet.begin() + 2);
+    protocol.reply(FrameType::STATUS, packet);
+    assert(ac_get_state().eco);
+    packet[3] = AC_VERTICAL_AUTO; packet[9] = AC_HORIZONTAL_CENTER;
+    protocol.unsolicited(FrameType::STATUS, packet);
+    assert(ac_submit({AC_CMD_SWING_VERTICAL, 0}) == ESP_OK); // vertical -> off is allowed
+    packet[9] = AC_HORIZONTAL_AUTO; // remote changes to both while the command waits
+    protocol.unsolicited(FrameType::STATUS, packet);
+    auto before = protocol.sent.size();
+    aircon.loop();
+    assert(protocol.sent.size() == before); // both -> horizontal would violate mask 11
+    assert(ac_get_state().swing == AC_SWING_BOTH && commands->data.empty());
+    vQueueDelete(commands); commands = nullptr;
+}
+
 int main() {
     test_service(); test_single_failure_and_monitor(); test_smartair_service();
+    test_queued_axis_controls();
     std::cout << "Haier service tests passed\n";
 }

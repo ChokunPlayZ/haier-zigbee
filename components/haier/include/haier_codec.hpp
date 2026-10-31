@@ -27,6 +27,8 @@ struct ControlPacket {
 };
 
 bool valid_command(const ac_command_t &command);
+// Resolve an axis toggle against confirmed state, not a coordinator's possibly stale cache.
+ac_command_t resolve_swing_command(const ac_command_t &command, ac_swing_t current);
 bool supported_command(haier_variant_t variant, const ac_options_t &options, const ac_command_t &command);
 bool decode_status(haier_variant_t variant, const Layout &layout, const uint8_t *data,
                    size_t size, ac_state_t &state, std::vector<uint8_t> &control, bool alternative_swing = false);

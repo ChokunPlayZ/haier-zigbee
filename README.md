@@ -112,11 +112,14 @@ ac swing off
 ac swing vertical
 ac swing horizontal
 ac swing both
+ac swing-vertical on
+ac swing-horizontal off
 ac display off
 ac health on
 ac preset boost
 ac preset none
 ac quiet on
+ac eco on
 ac beeper off
 ac vertical up
 ac horizontal left
@@ -138,8 +141,10 @@ Use `options alternative-swing on` for SmartAir2 units needing alternative swing
 
 Presets: hOn `none|away|boost|sleep`; SmartAir2 `none|away|boost|comfort`.
 Away is heating-only. hOn boost and quiet are unavailable in fan-only mode;
-non-empty presets require power on. Quiet, beeper, fixed airflow, cleaning,
-and extended diagnostics are hOn-only. Cleaning actions can run the appliance
+non-empty presets require power on. Quiet, Eco, beeper, fixed airflow, cleaning,
+and extended diagnostics are hOn-only. Eco uses the documented energy-saving flag
+and requires group control; it is not the heating-only away preset. Cleaning
+actions can run the appliance
 for a prolonged period: trigger only when it is safe to do so. Self-clean and
 steri-clean are distinct actions, not persistent switches. Steri-clean requires
 group control. A confirmed cleaning-to-idle transition queues power off, as upstream
@@ -251,23 +256,31 @@ make it a supported device. This repository provides
 [`zigbee2mqtt/ckl-haier.mjs`](zigbee2mqtt/ckl-haier.mjs): copy it to your
 Zigbee2MQTT `data/external_converters/` directory, restart, and reconfigure the
 device. Add any custom model name to its `zigbeeModel` list. The default **basic**
-profile shows simple HA controls for Off/Cool, one cooling target, swing off/on, an explicit **AC
-power** switch (ON → Cool; OFF → Off), and a UART-online diagnostic. It does not
-require the AC to report room temperature or optional features. In the device's
-Z2M **Settings (specific)**, choose `feature_profile: full` to enable the advanced
-controls and sensors. `swing_axis` selects vertical (default), horizontal, or both
-for basic swing ON. `room_temperature` can be enabled only if your AC reports it.
+profile includes Off/Cool/Dry/Fan-only, one target temperature, fan speed, independent
+**up/down** and **side-to-side** swing with separate vane-position selectors on both
+axes (hOn), **Turbo** (`preset: boost`), sleep, quiet,
+beeper, self-clean, Eco, and the **AC display light** (`display`, the unit's LED/temperature
+display). Controls respect protocol/capability restrictions: quiet, beeper, sleep and
+self-clean are hOn-only; Eco additionally requires group control. An explicit
+**AC power** switch (ON → Cool; OFF → Off) and UART-online diagnostic are included.
+No room-temperature sensor is required. Choose `feature_profile: full` in Z2M
+**Settings (specific)** for heating, additional controls and advanced diagnostics.
+**Update/flash firmware as well as the converter** for independent swing and Eco,
+then restart Z2M and reconfigure the device. `swing_axis` only affects legacy
+`swing_mode: on` requests; new automations should use `swing_vertical` and
+`swing_horizontal`. `room_temperature` can be enabled only if your AC reports it.
 `climate_entity: true` optionally uses a climate card instead of separate controls;
 Z2M then adds a current-temperature placeholder, which stays unknown without a sensor.
 See [profile setup and troubleshooting](docs/zigbee.md#basic-and-full-profiles).
 
 The converter configures reporting and reads mode/target immediately, rather than
-waiting for a changed value. Full mode also binds the fan cluster. Exposes respect
+waiting for a changed value. Both profiles bind the fan cluster. Exposes respect
 protocol, control method, and capability masks. Reconfigure after changing these
 settings. Coordinator behavior has not been hardware-validated. ZHA needs a quirk
 for the extra features.
 
-Private cluster **`0xFC00`** exposes display, health, swing, presets, quiet, beeper,
+Private cluster **`0xFC00`** exposes display, health, swing (combined and per-axis),
+presets, quiet, Eco, beeper,
 airflow, cleaning actions/status, telemetry, alarms, metadata, raw packets, and
 protocol reset. See the [Zigbee wire reference](docs/zigbee.md). No Zigbee
 certification or manufacturer-code allocation is claimed.

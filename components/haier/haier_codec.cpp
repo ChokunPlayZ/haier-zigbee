@@ -35,6 +35,19 @@ bool valid_vertical(int value) {
     }
 }
 bool valid_horizontal(int value) { return value == 0 || (value >= 3 && value <= 7); }
+ac_swing_t decode_swing(haier_variant_t variant, const uint8_t *p, bool alternative) {
+    if (variant == HAIER_HON)
+        return static_cast<ac_swing_t>(((p[1] & 15) == 12 || (p[1] & 15) == 14 ? 1 : 0) |
+                                       ((p[7] & 7) == 7 ? 2 : 0));
+    return alternative ? static_cast<ac_swing_t>(p[15]) : p[15] ? AC_SWING_BOTH : static_cast<ac_swing_t>(
+        ((p[19] & 0x10) ? 1 : 0) | ((p[19] & 8) ? 2 : 0));
+}
+}
+
+ac_command_t resolve_swing_command(const ac_command_t &c, ac_swing_t current) {
+    if (c.kind != AC_CMD_SWING_VERTICAL && c.kind != AC_CMD_SWING_HORIZONTAL) return c;
+    const int axis = c.kind == AC_CMD_SWING_VERTICAL ? 1 : 2;
+    return {AC_CMD_SWING, c.value ? current | axis : current & ~axis};
 }
 
 bool valid_command(const ac_command_t &c) {
@@ -42,6 +55,7 @@ bool valid_command(const ac_command_t &c) {
     case AC_CMD_POLL: case AC_CMD_TOGGLE: case AC_CMD_RESET_PROTOCOL: return c.value == 0;
     case AC_CMD_SELF_CLEAN: case AC_CMD_STERI_CLEAN: return c.value == 1;
     case AC_CMD_POWER: case AC_CMD_DISPLAY: case AC_CMD_HEALTH: case AC_CMD_QUIET: case AC_CMD_BEEPER:
+    case AC_CMD_SWING_VERTICAL: case AC_CMD_SWING_HORIZONTAL: case AC_CMD_ECO:
         return c.value == 0 || c.value == 1;
     case AC_CMD_MODE: return c.value == AC_OFF || c.value == AC_AUTO || c.value == AC_COOL ||
                             c.value == AC_HEAT || c.value == AC_FAN || c.value == AC_DRY;
@@ -68,9 +82,11 @@ bool supported_command(haier_variant_t variant, const ac_options_t &o, const ac_
     }
     if (variant == HAIER_SMARTAIR2) {
         if (c.kind == AC_CMD_QUIET || c.kind == AC_CMD_BEEPER || c.kind == AC_CMD_VERTICAL ||
-            c.kind == AC_CMD_HORIZONTAL || c.kind == AC_CMD_SELF_CLEAN || c.kind == AC_CMD_STERI_CLEAN) return false;
+            c.kind == AC_CMD_HORIZONTAL || c.kind == AC_CMD_SELF_CLEAN || c.kind == AC_CMD_STERI_CLEAN ||
+            c.kind == AC_CMD_ECO) return false;
     } else if (o.control_method == AC_CONTROL_SINGLE) {
-        if (c.kind == AC_CMD_STERI_CLEAN || (c.kind == AC_CMD_TEMPERATURE && c.value % 100)) return false;
+        if (c.kind == AC_CMD_STERI_CLEAN || c.kind == AC_CMD_ECO ||
+            (c.kind == AC_CMD_TEMPERATURE && c.value % 100)) return false;
     }
     return true;
 }
@@ -104,6 +120,7 @@ bool decode_status(haier_variant_t variant, const Layout &layout, const uint8_t 
         next.display = p[4] & 2;
         next.health = p[5] & 2;
         next.quiet = p[5] & 0x10;
+        next.eco = p[9] & 0x40;
         next.preset = p[5] & 8 ? AC_PRESET_BOOST : p[5] & 0x20 ? AC_PRESET_SLEEP :
                       p[4] & 1 ? AC_PRESET_AWAY : AC_PRESET_NONE;
         next.cleaning = p[4] & 0x80 ? AC_CLEAN_STERI : p[9] & 0x10 ? AC_CLEAN_SELF : AC_CLEAN_NONE;
@@ -113,8 +130,7 @@ bool decode_status(haier_variant_t variant, const Layout &layout, const uint8_t 
         // Zero is used as an unimplemented outdoor sensor by many units.
         if (s[2]) { next.outdoor_temperature = (int(s[2]) - 64) * 100; next.sensors_valid |= AC_SENSOR_OUTDOOR; }
         next.error = s[4];
-        next.swing = static_cast<ac_swing_t>(((p[1] & 15) == 12 || (p[1] & 15) == 14 ? 1 : 0) |
-                                           ((p[7] & 7) == 7 ? 2 : 0));
+        next.swing = decode_swing(variant, p, alternative_swing);
         control_size = layout.control_size;
         const size_t base_size = 2 + layout.header_size + layout.control_size + layout.sensors_size;
         if (data[0] == 0x7D) {
@@ -150,8 +166,7 @@ bool decode_status(haier_variant_t variant, const Layout &layout, const uint8_t 
         next.preset = p[19] & 2 ? AC_PRESET_BOOST : p[19] & 4 ? AC_PRESET_COMFORT :
                       p[17] & 0x40 ? AC_PRESET_AWAY : AC_PRESET_NONE;
         if (alternative_swing && p[15] > 3) return false;
-        next.swing = alternative_swing ? static_cast<ac_swing_t>(p[15]) : p[15] ? AC_SWING_BOTH : static_cast<ac_swing_t>(
-            ((p[19] & 0x10) ? 1 : 0) | ((p[19] & 8) ? 2 : 0));
+        next.swing = decode_swing(variant, p, alternative_swing);
         control_size = 24;
     }
     if (next.target_temperature > 3000) return false;
@@ -170,7 +185,8 @@ bool encode_control(haier_variant_t variant, const ac_command_t &c,
     std::vector<uint8_t> p = control;
     const bool hon = variant == HAIER_HON;
     if (!hon && (c.kind == AC_CMD_QUIET || c.kind == AC_CMD_BEEPER || c.kind == AC_CMD_VERTICAL ||
-        c.kind == AC_CMD_HORIZONTAL || c.kind == AC_CMD_SELF_CLEAN || c.kind == AC_CMD_STERI_CLEAN)) return false;
+        c.kind == AC_CMD_HORIZONTAL || c.kind == AC_CMD_SELF_CLEAN || c.kind == AC_CMD_STERI_CLEAN ||
+        c.kind == AC_CMD_ECO)) return false;
     const size_t power_byte = hon ? 5 : 17;
     const bool fan_only = hon ? (p[2] >> 5) == 6 : p[11] == 3;
     const bool heat = hon ? (p[2] >> 5) == 4 : p[11] == 2;
@@ -212,17 +228,21 @@ bool encode_control(haier_variant_t variant, const ac_command_t &c,
     }
     case AC_CMD_DISPLAY: set_bit(p[hon ? 4 : 19], hon ? 2 : 0x20, hon ? c.value : !c.value); break;
     case AC_CMD_HEALTH: set_bit(p[power_byte], hon ? 2 : 8, c.value); break;
-    case AC_CMD_SWING:
+    case AC_CMD_SWING: case AC_CMD_SWING_VERTICAL: case AC_CMD_SWING_HORIZONTAL: {
+        const int swing = resolve_swing_command(c, decode_swing(variant, p.data(), options.alternative_swing)).value;
         if (hon) {
-            p[1] = (p[1] & 0xF0) | ((c.value & 1) ? 12 : options.vertical);
-            p[7] = (p[7] & ~7) | ((c.value & 2) ? 7 : options.horizontal);
+            if (c.kind != AC_CMD_SWING_HORIZONTAL)
+                p[1] = (p[1] & 0xF0) | ((swing & 1) ? 12 : options.vertical);
+            if (c.kind != AC_CMD_SWING_VERTICAL)
+                p[7] = (p[7] & ~7) | ((swing & 2) ? 7 : options.horizontal);
         } else {
-            p[15] = options.alternative_swing ? c.value : c.value == AC_SWING_BOTH ? 1 : 0;
+            p[15] = options.alternative_swing ? swing : swing == AC_SWING_BOTH ? 1 : 0;
             p[19] &= ~0x19;
-            if (!options.alternative_swing && c.value != AC_SWING_OFF && c.value != AC_SWING_BOTH)
-                p[19] |= 1 | ((c.value & 1) ? 0x10 : 0) | ((c.value & 2) ? 8 : 0);
+            if (!options.alternative_swing && swing != AC_SWING_OFF && swing != AC_SWING_BOTH)
+                p[19] |= 1 | ((swing & 1) ? 0x10 : 0) | ((swing & 2) ? 8 : 0);
         }
         break;
+    }
     case AC_CMD_PRESET:
         if (c.value == (hon ? AC_PRESET_COMFORT : AC_PRESET_SLEEP) ||
             (c.value != AC_PRESET_NONE && !(p[power_byte] & 1)) ||
@@ -245,6 +265,7 @@ bool encode_control(haier_variant_t variant, const ac_command_t &c,
         set_bit(p[5], 0x10, c.value);
         break;
     case AC_CMD_BEEPER: set_bit(p[5], 0x80, !c.value); break;
+    case AC_CMD_ECO: set_bit(p[9], 0x40, c.value); break;
     case AC_CMD_VERTICAL: p[1] = (p[1] & 0xF0) | c.value; break;
     case AC_CMD_HORIZONTAL: p[7] = (p[7] & ~7) | c.value; break;
     case AC_CMD_SELF_CLEAN: case AC_CMD_STERI_CLEAN:
@@ -283,7 +304,8 @@ bool plan_control(haier_variant_t variant, ac_control_method_t method, const ac_
     if (variant != HAIER_HON || method == AC_CONTROL_GROUP) {
         plan.push_back({uint16_t(variant == HAIER_HON ? 0x6001 : 0x4D5F), std::move(packet)});
     } else {
-        if (c.kind == AC_CMD_STERI_CLEAN || (c.kind == AC_CMD_TEMPERATURE && c.value % 100)) return false;
+        if (c.kind == AC_CMD_STERI_CLEAN || c.kind == AC_CMD_ECO ||
+            (c.kind == AC_CMD_TEMPERATURE && c.value % 100)) return false;
         auto add = [&](uint8_t id, uint8_t value) { plan.push_back({uint16_t(0x5D00 | id), {0, value}}); };
         add(0x16, (packet[5] >> 7) & 1); // feedback preference must accompany every command
         switch (c.kind) {
@@ -297,6 +319,8 @@ bool plan_control(haier_variant_t variant, ac_control_method_t method, const ac_
         case AC_CMD_DISPLAY: add(9, (packet[4] >> 1) & 1); break;
         case AC_CMD_HEALTH: add(0x0B, (packet[5] >> 1) & 1); break;
         case AC_CMD_SWING: add(0x0C, packet[7] & 7); add(3, packet[1] & 15); break;
+        case AC_CMD_SWING_VERTICAL: add(3, packet[1] & 15); break;
+        case AC_CMD_SWING_HORIZONTAL: add(0x0C, packet[7] & 7); break;
         case AC_CMD_PRESET:
             add(0x1A, (packet[5] >> 3) & 1); add(0x1B, (packet[5] >> 5) & 1); add(0x0A, packet[4] & 1);
             break;
