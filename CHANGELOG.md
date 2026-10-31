@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.0 — experimental pre-release (unreleased)
+## 0.1.0 — experimental pre-release
 
 First release candidate for bench testing, not a hardware-qualified production release.
 
@@ -20,6 +20,9 @@ First release candidate for bench testing, not a hardware-qualified production r
 - Sanitized host tests, locked converter tests and six-target CI builds.
 - Target-specific firmware bundles with split images, debug ELF, converter,
   documentation, third-party notices, a build manifest and SHA-256 checksums.
+- Automatic GitHub release attachments for all six MCU profiles, with app-only
+  update images, checksums, a download table and configuration-preserving web/CLI
+  flashing instructions. Reruns retain hand-written release notes.
 
 ### Limitations
 

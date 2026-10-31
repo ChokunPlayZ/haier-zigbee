@@ -5,6 +5,8 @@ on:
     branches: [main]
     tags: ['v*']
   pull_request:
+  release:
+    types: [published]
   workflow_dispatch:
 
 permissions:
@@ -12,7 +14,8 @@ permissions:
 
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  # Never interrupt an in-flight release upload; serialize repeated tag events.
+  cancel-in-progress: ${{ github.ref_type != 'tag' }}
 
 jobs:
   tests:
@@ -41,6 +44,8 @@ jobs:
         run: npm ci --prefix tests --no-audit --no-fund
       - name: Test Zigbee2MQTT converter
         run: npm test --prefix tests
+      - name: Test release publishing
+        run: node --test tests/test_publish_release.cjs
 
   firmware:
     needs: tests
@@ -71,6 +76,38 @@ jobs:
           name: ckl-haier-zigbee-${{ matrix.target }}
           path: |
             dist/*.zip
+            dist/*.bin
             dist/*.sha256
           if-no-files-found: error
           retention-days: 14
+
+  release:
+    if: github.ref_type == 'tag' && startsWith(github.ref_name, 'v')
+    needs: [tests, firmware]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: ckl-haier-zigbee-*
+          path: dist
+          merge-multiple: true
+      - name: Validate assets and generate firmware table and update instructions
+        env:
+          REPOSITORY_URL: ${{ github.server_url }}/${{ github.repository }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          python3 -m tools.release_notes --assets-dir dist \
+            --repository-url "$REPOSITORY_URL" --tag "$RELEASE_TAG" --output release-notes.md
+      - name: Attach firmware and append release notes
+        uses: actions/github-script@v7
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+        with:
+          script: |
+            const {publish} = require('./tools/publish_release.cjs');
+            await publish({github, context, assetsDir: 'dist',
+              notesFile: 'release-notes.md', tag: process.env.RELEASE_TAG});

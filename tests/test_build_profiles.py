@@ -57,6 +57,17 @@ class BuildProfileTests(unittest.TestCase):
         self.assertIn('cmake --build --preset "$TARGET"', workflow)
         self.assertIn('--build-dir "build-idf6.1/$TARGET"', workflow)
 
+    def test_release_publishing_is_gated_and_uploads_images(self):
+        workflow = (ROOT / ".github/workflows/ci.yml").read_text()
+        self.assertIn("types: [published]", workflow)
+        self.assertIn("if: github.ref_type == 'tag' && startsWith(github.ref_name, 'v')", workflow)
+        self.assertIn("needs: [tests, firmware]", workflow)
+        self.assertIn("      contents: write", workflow)
+        self.assertIn("            dist/*.bin", workflow)
+        self.assertIn("merge-multiple: true", workflow)
+        self.assertIn("python3 -m tools.release_notes", workflow)
+        self.assertIn("node --test tests/test_publish_release.cjs", workflow)
+
     def test_idf_version_pins(self):
         manifest = (ROOT / "main/idf_component.yml").read_text()
         self.assertIn('idf: ">=6.1.0,<6.2"', manifest)

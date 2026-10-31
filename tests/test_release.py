@@ -10,6 +10,8 @@ import unittest
 from unittest.mock import patch
 import zipfile
 
+from tools import release_notes
+
 
 ROOT = Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location("package_release", ROOT / "tools/package_release.py")
@@ -88,6 +90,10 @@ class ReleaseTests(unittest.TestCase):
                 self.assertIn(target, archive.name)
                 self.assertEqual(archive.with_suffix(".zip.sha256").read_text(),
                                  f"{release.sha256(archive.read_bytes())}  {archive.name}\n")
+                application = archive.with_name(f"{archive.stem}-app.bin")
+                self.assertEqual(application.read_bytes(), (self.build / f"{release.PROJECT}.bin").read_bytes())
+                self.assertEqual(application.with_suffix(".bin.sha256").read_text(),
+                                 f"{release.sha256(application.read_bytes())}  {application.name}\n")
                 with zipfile.ZipFile(archive) as bundle:
                     manifest = json.loads(bundle.read("manifest.json"))
                     self.assertEqual(manifest["target"], target)
@@ -202,6 +208,85 @@ class ReleaseTests(unittest.TestCase):
         self.description["app_elf"] = "../LICENSE"
         with self.assertRaisesRegex(ValueError, "escapes"):
             self.package()
+
+    def package_all(self):
+        for target, offset in release.TARGETS.items():
+            self.description["target"] = self.flash["extra_esptool_args"]["chip"] = target
+            self.flash["flash_files"] = {
+                f"{offset:#x}": "bootloader/bootloader.bin", "0x8000": "partition_table/partition-table.bin",
+                "0x20000": f"{release.PROJECT}.bin",
+            }
+            self.package()
+
+    def notes(self, tag=None):
+        return release_notes.render(self.output, "https://github.com/example/haier-zigbee/",
+                                    tag or f"v{self.description['project_version']}", self.root)
+
+    def test_release_table_and_safe_update_instructions(self):
+        self.package_all()
+        notes = self.notes()
+        self.assertEqual(notes.count("| Supported |"), 3)
+        self.assertEqual(notes.count("| Preview |"), 3)
+        for target in release.TARGETS:
+            self.assertIn(f"ESP32-{target[5:].upper()}", notes)
+        for asset in self.output.iterdir():
+            self.assertIn(f"/releases/download/v{self.description['project_version']}/{asset.name})", notes)
+        self.assertIn("https://t.ckl.moe/esp-flasher", notes)
+        self.assertIn("0x20000", notes)
+        self.assertIn("same partition layout", notes)
+        self.assertIn("do not click **Erase Flash**", notes)
+        self.assertIn("--no-stub write-flash 0x20000", notes)
+        self.assertIn(f"/blob/v{self.description['project_version']}/docs/flashing.md", notes)
+        self.assertTrue(notes.startswith(release_notes.START))
+        self.assertTrue(notes.rstrip().endswith(release_notes.END))
+
+    def test_release_notes_require_matching_tag(self):
+        with self.assertRaisesRegex(ValueError, "tag must match"):
+            self.notes("v999.0.0")
+
+    def test_release_notes_require_every_target(self):
+        self.package()
+        with self.assertRaises(FileNotFoundError):
+            self.notes()
+
+    def test_release_notes_reject_corrupted_assets(self):
+        self.package_all()
+        for suffix in (".zip", "-app.bin"):
+            with self.subTest(suffix=suffix):
+                asset = next(self.output.glob(f"*esp32c5{suffix}"))
+                original = asset.read_bytes()
+                asset.write_bytes(b"corrupt")
+                with self.assertRaisesRegex(ValueError, "Checksum mismatch"):
+                    self.notes()
+                asset.write_bytes(original)
+
+    def test_release_notes_reject_mismatched_application(self):
+        self.package_all()
+        asset = next(self.output.glob("*esp32c5-app.bin"))
+        asset.write_bytes(b"different build")
+        asset.with_suffix(".bin.sha256").write_text(f"{release.sha256(asset.read_bytes())}  {asset.name}\n")
+        with self.assertRaisesRegex(ValueError, "does not match bundle"):
+            self.notes()
+
+    def test_release_notes_reject_dirty_build(self):
+        self.package_all()
+        with patch.object(release.subprocess, "check_output", side_effect=["a" * 40 + "\n", " M README.md\n"]):
+            self.package()
+        with self.assertRaisesRegex(ValueError, "Not a clean release build"):
+            self.notes()
+
+    def test_release_notes_reject_mixed_source_revisions(self):
+        self.package_all()
+        with patch.object(release.subprocess, "check_output", side_effect=["b" * 40 + "\n", ""]):
+            self.package()
+        with self.assertRaisesRegex(ValueError, "different source revisions"):
+            self.notes()
+
+    def test_release_notes_reject_unexpected_assets(self):
+        self.package_all()
+        (self.output / "old-firmware.bin").write_bytes(b"old firmware")
+        with self.assertRaisesRegex(ValueError, "Unexpected release assets"):
+            self.notes()
 
 
 if __name__ == "__main__":

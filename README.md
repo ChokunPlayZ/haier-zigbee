@@ -23,8 +23,11 @@ Validated locally: all six profiles build and package with ESP-IDF 6.1, plus
 host tests with address and undefined-behavior sanitizers enabled. Nothing was
 flashed or hardware-qualified; preview SoCs need particular care with board/silicon revisions.
 
-Release bundles, when published, contain target-specific firmware, the Zigbee2MQTT
-converter, documentation and checksums. See [flashing a bundle](docs/flashing.md),
+Version tags automatically publish release assets for all six chips: app-only update
+images, complete bundles and SHA-256 checksums. Release notes include a download
+table and configuration-preserving instructions for the
+[web flash tool](https://t.ckl.moe/esp-flasher). Bundles include the Zigbee2MQTT
+converter and documentation. See [flashing/updating](docs/flashing.md),
 the [changelog](CHANGELOG.md) and the [maintainer release checklist](docs/releasing.md).
 
 ## Wiring — read before connecting
@@ -378,6 +381,7 @@ Use Node.js **24 LTS** (or the supported 22.x line, 22.2+):
 ```sh
 npm ci --prefix tests --no-audit --no-fund
 npm test --prefix tests
+node --test tests/test_publish_release.cjs
 ```
 
 Build profiles and release packaging have hardware-independent tests as well (Python 3.9+):

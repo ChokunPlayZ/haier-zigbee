@@ -142,6 +142,11 @@ def package(build_dir, output_dir, root=ROOT):
             info.external_attr = 0o100644 << 16
             bundle.writestr(info, data)
     archive.with_suffix(".zip.sha256").write_text(f"{sha256(archive.read_bytes())}  {archive.name}\n")
+    # App-only updates never touch the bootloader, partition table or saved data.
+    application = output_dir / f"{archive.stem}-app.bin"
+    application.write_bytes(files[f"{PROJECT}.bin"])
+    application.with_suffix(".bin.sha256").write_text(
+        f"{sha256(application.read_bytes())}  {application.name}\n")
     return archive
 
 
