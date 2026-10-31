@@ -58,6 +58,10 @@ jobs:
         target: [esp32c5, esp32c6, esp32h2, esp32h21, esp32h4, esp32s31]
     steps:
       - uses: actions/checkout@v4
+      - name: Trust checkout inside the ESP-IDF container
+        shell: bash
+        # The container user may differ from the owner of the mounted checkout.
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
       - name: Build firmware from defaults
         shell: bash
         env:

@@ -57,6 +57,15 @@ class BuildProfileTests(unittest.TestCase):
         self.assertIn('cmake --build --preset "$TARGET"', workflow)
         self.assertIn('--build-dir "build-idf6.1/$TARGET"', workflow)
 
+    def test_container_trusts_checkout_before_build_and_packaging(self):
+        workflow = (ROOT / ".github/workflows/ci.yml").read_text()
+        firmware = workflow.split("  firmware:\n", 1)[1].split("\n  release:\n", 1)[0]
+        trust = 'git config --global --add safe.directory "$GITHUB_WORKSPACE"'
+        self.assertIn(trust, firmware)
+        self.assertLess(firmware.index("uses: actions/checkout@v4"), firmware.index(trust))
+        self.assertLess(firmware.index(trust), firmware.index('cmake --preset "$TARGET"'))
+        self.assertLess(firmware.index(trust), firmware.index("python3 tools/package_release.py"))
+
     def test_release_publishing_is_gated_and_uploads_images(self):
         workflow = (ROOT / ".github/workflows/ci.yml").read_text()
         self.assertIn("types: [published]", workflow)
