@@ -7,6 +7,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "ac_service.h"
+#include "esp_app_desc.h"
 #include "esp_console.h"
 #include "esp_system.h"
 #include "zigbee_device.h"
@@ -264,6 +265,16 @@ static int reboot_command(int argc, char **argv) {
     return 0;
 }
 
+static int version_command(int argc, char **argv) {
+    if (argc != 1) return result(ESP_ERR_INVALID_ARG);
+    const esp_app_desc_t *app = esp_app_get_description();
+    char sha256[65];
+    esp_app_get_elf_sha256(sha256, sizeof(sha256));
+    printf("%s %s (%s)\nESP-IDF: %s\nELF SHA256: %s\n",
+           app->project_name, app->version, CONFIG_IDF_TARGET, app->idf_ver, sha256);
+    return 0;
+}
+
 esp_err_t usb_console_start(const app_config_t *config) {
     saved = *config;
     esp_console_repl_t *repl;
@@ -275,6 +286,7 @@ esp_err_t usb_console_start(const app_config_t *config) {
     if (err != ESP_OK) return err;
     ESP_ERROR_CHECK(esp_console_register_help_command());
     const esp_console_cmd_t commands[] = {
+        {.command = "version", .help = "Show firmware version, chip, ESP-IDF version and ELF SHA256", .func = version_command},
         {.command = "config", .help = "Show saved configuration", .func = config_command},
         {.command = "model", .help = "model [\"name\"]: show/set Zigbee model (1..32 printable ASCII bytes)", .func = model_command},
         {.command = "protocol", .help = "protocol [hon|smartair2]", .func = protocol_command},

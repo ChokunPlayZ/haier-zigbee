@@ -1,0 +1,76 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check release tag
+        if: github.ref_type == 'tag'
+        shell: bash
+        run: test "$GITHUB_REF_NAME" = "v$(cat VERSION)"
+      - name: Configure host tests
+        run: cmake -S tests -B build-host -DHAIER_SANITIZE=ON -DCMAKE_BUILD_TYPE=Debug
+      - name: Build host tests
+        run: cmake --build build-host --parallel
+      - name: Run host tests
+        run: ctest --test-dir build-host --output-on-failure
+      - name: Test build profiles and release packaging
+        run: python3 -m unittest discover -s tests -p 'test_*.py' -v
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: tests/package-lock.json
+      - name: Install converter test dependencies
+        run: npm ci --prefix tests --no-audit --no-fund
+      - name: Test Zigbee2MQTT converter
+        run: npm test --prefix tests
+
+  firmware:
+    needs: tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    container: espressif/idf:v6.1
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [esp32c5, esp32c6, esp32h2, esp32h21, esp32h4, esp32s31]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build firmware from defaults
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          . "$IDF_PATH/export.sh"
+          cmake --preset "$TARGET"
+          cmake --build --preset "$TARGET"
+      - name: Package firmware, converter, documentation and licenses
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+        run: python3 tools/package_release.py --build-dir "build-idf6.1/$TARGET" --output-dir dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ckl-haier-zigbee-${{ matrix.target }}
+          path: |
+            dist/*.zip
+            dist/*.sha256
+          if-no-files-found: error
+          retention-days: 14

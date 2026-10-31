@@ -390,7 +390,8 @@ esp_err_t ac_service_start(const app_config_t *settings) {
     const uart_config_t uart_config = {
         .baud_rate = config.baud, .data_bits = UART_DATA_8_BITS, .parity = UART_PARITY_DISABLE,
         .stop_bits = UART_STOP_BITS_1, .flow_ctrl = UART_HW_FLOWCTRL_DISABLE,
-        .rx_flow_ctrl_thresh = 0, .source_clk = UART_SCLK_DEFAULT, .flags = {},
+        .rx_flow_ctrl_thresh = 0, .rx_glitch_filt_thresh = 0,
+        .source_clk = UART_SCLK_DEFAULT, .flags = {},
     };
     esp_err_t err = uart_param_config(AC_UART, &uart_config);
     if (err != ESP_OK) return err;

@@ -1,0 +1,14 @@
+{
+  "name": "ckl-haier-tests",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node test_converter.mjs"
+  },
+  "engines": {
+    "node": "^22.2.0 || ^24"
+  },
+  "devDependencies": {
+    "zigbee-herdsman-converters": "26.115.1"
+  }
+}

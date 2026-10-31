@@ -1,0 +1,81 @@
+{
+  "version": 3,
+  "cmakeMinimumRequired": {
+    "major": 3,
+    "minor": 22,
+    "patch": 0
+  },
+  "configurePresets": [
+    {
+      "name": "idf-base",
+      "hidden": true,
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build-idf6.1/${presetName}",
+      "cacheVariables": {
+        "IDF_TARGET": "${presetName}",
+        "SDKCONFIG": "${sourceDir}/build-idf6.1/${presetName}/sdkconfig",
+        "SDKCONFIG_DEFAULTS": "${sourceDir}/sdkconfig.defaults",
+        "DEPENDENCIES_LOCK": "${sourceDir}/build-idf6.1/${presetName}/dependencies.lock"
+      },
+      "environment": {
+        "IDF_TARGET": "${presetName}"
+      }
+    },
+    {
+      "name": "esp32c5",
+      "displayName": "ESP32-C5 native Zigbee router",
+      "inherits": "idf-base"
+    },
+    {
+      "name": "esp32c6",
+      "displayName": "ESP32-C6 native Zigbee router",
+      "inherits": "idf-base"
+    },
+    {
+      "name": "esp32h2",
+      "displayName": "ESP32-H2 native Zigbee router",
+      "inherits": "idf-base"
+    },
+    {
+      "name": "esp32h21",
+      "displayName": "ESP32-H21 native Zigbee router (preview)",
+      "inherits": "idf-base"
+    },
+    {
+      "name": "esp32h4",
+      "displayName": "ESP32-H4 native Zigbee router (preview)",
+      "inherits": "idf-base"
+    },
+    {
+      "name": "esp32s31",
+      "displayName": "ESP32-S31 native Zigbee router (preview)",
+      "inherits": "idf-base"
+    }
+  ],
+  "buildPresets": [
+    {
+      "name": "esp32c5",
+      "configurePreset": "esp32c5"
+    },
+    {
+      "name": "esp32c6",
+      "configurePreset": "esp32c6"
+    },
+    {
+      "name": "esp32h2",
+      "configurePreset": "esp32h2"
+    },
+    {
+      "name": "esp32h21",
+      "configurePreset": "esp32h21"
+    },
+    {
+      "name": "esp32h4",
+      "configurePreset": "esp32h4"
+    },
+    {
+      "name": "esp32s31",
+      "configurePreset": "esp32s31"
+    }
+  ]
+}

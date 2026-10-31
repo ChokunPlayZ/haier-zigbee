@@ -11,7 +11,7 @@ typedef int uart_port_t;
 #define UART_SCLK_DEFAULT 0
 #define UART_PIN_NO_CHANGE -1
 struct uart_config_t {
-    int baud_rate, data_bits, parity, stop_bits, flow_ctrl, rx_flow_ctrl_thresh, source_clk;
+    int baud_rate, data_bits, parity, stop_bits, flow_ctrl, rx_flow_ctrl_thresh, rx_glitch_filt_thresh, source_clk;
     struct {} flags;
 };
 inline int uart_get_buffered_data_len(int, size_t *count) { *count = 0; return 0; }

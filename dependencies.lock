@@ -12,10 +12,10 @@ dependencies:
   idf:
     source:
       type: idf
-    version: 5.5.4
+    version: 6.1.0
 direct_dependencies:
 - espressif/esp-zigbee-lib
 - idf
-manifest_hash: 219cca042ceb3cf965e0a2d7a536e7ac431d1e652278d8eedea6ee6007aa4ddd
+manifest_hash: 83511476e4c4b4e3d52321b7871ea5b38212f5320dbbc7af34f002118c94be93
 target: esp32h2
-version: 2.0.0
+version: 3.0.0

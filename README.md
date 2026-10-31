@@ -1,7 +1,8 @@
 # CKLabs Haier Zigbee
 
-Native **ESP-IDF 5.5.4** firmware for an ESP32-C5 (development) or ESP32-H2
-(intended hardware), connecting a Haier air conditioner's Wi-Fi-module **UART**
+Native **ESP-IDF 6.1** firmware for ESP32-C5, ESP32-C6 and ESP32-H2, with
+preview profiles for ESP32-H21, ESP32-H4 and ESP32-S31,
+connecting a Haier air conditioner's Wi-Fi-module **UART**
 port to Zigbee. No Wi-Fi, cloud, Arduino, or ESPHome runtime is needed.
 
 - Manufacturer: **CKLabs** (Zigbee Basic `0x0004`).
@@ -12,14 +13,19 @@ port to Zigbee. No Wi-Fi, cloud, Arduino, or ESPHome runtime is needed.
 - Standard Zigbee Home Automation thermostat + fan-control server, endpoint 1;
   mains-powered **router**, not a coordinator. Join an existing HA/Zigbee network.
 
-**Status:** initial firmware; compile/host-test results are not hardware validation.
+**Status:** experimental `0.1.0` pre-release; compile/host-test results are not hardware validation.
 Verify the exact AC protocol, board wiring, and coordinator behavior on the bench.
 The Haier controls, sensors, diagnostics, and protocol options from the pinned
 `haier-esphome` reference are implemented; see the [parity matrix](docs/parity.md)
 for protocol restrictions and intentional ESPHome/runtime differences.
 
-Validated locally: ESP32-C5 and ESP32-H2 builds with ESP-IDF 5.5.4, plus the host
-tests with address and undefined-behavior sanitizers enabled. Nothing was flashed.
+Validated locally: all six profiles build and package with ESP-IDF 6.1, plus
+host tests with address and undefined-behavior sanitizers enabled. Nothing was
+flashed or hardware-qualified; preview SoCs need particular care with board/silicon revisions.
+
+Release bundles, when published, contain target-specific firmware, the Zigbee2MQTT
+converter, documentation and checksums. See [flashing a bundle](docs/flashing.md),
+the [changelog](CHANGELOG.md) and the [maintainer release checklist](docs/releasing.md).
 
 ## Wiring — read before connecting
 
@@ -45,25 +51,64 @@ GPIOs. The console works without an attached AC or Zigbee coordinator.
 
 ## Build and flash
 
-Install ESP-IDF **v5.5.4**, including the RISC-V toolchain for your target. The
-Component Manager downloads the pinned Zigbee library **2.0.5** on first build.
+Install ESP-IDF **v6.1**, including the RISC-V toolchain for your target, and
+CMake **3.22+**. Activate that version's environment using your installer's
+activation script, or its `export.sh` as below. The Component Manager downloads
+the pinned Zigbee library **2.0.5** on first build.
+
+`CMakePresets.json` provides a profile for every native Zigbee chip supported by
+this ESP-IDF version:
+
+| Chip | Profile | Build directory | IDF status |
+| --- | --- | --- | --- |
+| ESP32-C5 | `esp32c5` | `build-idf6.1/esp32c5` | Supported |
+| ESP32-C6 | `esp32c6` | `build-idf6.1/esp32c6` | Supported |
+| ESP32-H2 | `esp32h2` | `build-idf6.1/esp32h2` | Supported |
+| ESP32-H21 | `esp32h21` | `build-idf6.1/esp32h21` | Preview |
+| ESP32-H4 | `esp32h4` | `build-idf6.1/esp32h4` | Preview |
+| ESP32-S31 | `esp32s31` | `build-idf6.1/esp32s31` | Preview |
+
+Each profile keeps its generated `sdkconfig`, dependency lock and build outputs
+in its own directory. Existing root `sdkconfig` / `sdkconfig.h2` files are not used
+or overwritten. All profiles use the shared `sdkconfig.defaults` (native radio,
+router role, USB console and the same 2 MB partition layout). CI builds and
+packages all six profiles. IDF 6.1 uses new build directories, leaving existing
+5.5.4 outputs untouched; do not reuse old build directories or generated configs.
 
 ```sh
 . "$IDF_PATH/export.sh"
-idf.py -B build-c5 -DIDF_TARGET=esp32c5 build
-idf.py -B build-c5 -p /dev/cu.usbmodemXXXX flash
+cmake --list-presets
+cmake --preset esp32c6
+cmake --build --preset esp32c6
+idf.py --preset esp32c6 -B build-idf6.1/esp32c6 -p /dev/cu.usbmodemXXXX flash
 ```
 
-For H2 use a separate build directory **and sdkconfig file**:
+Replace `esp32c6` with another profile from the table to select its chip. Configure
+before the first build; subsequent builds can use just `cmake --build --preset <target>`.
+For `idf.py` actions (flash, monitor, menuconfig), always pass **both `--preset`
+and `-B`** as above: IDF 6.1's preset reader does not resolve inherited build
+directories or CMake path macros. CMake itself handles the shared profiles correctly.
+To build every profile:
 
 ```sh
-idf.py -B build-h2 -DIDF_TARGET=esp32h2 -DSDKCONFIG=sdkconfig.h2 build
-idf.py -B build-h2 -DSDKCONFIG=sdkconfig.h2 -p /dev/cu.usbmodemXXXX flash
+for target in esp32c5 esp32c6 esp32h2 esp32h21 esp32h4 esp32s31; do
+    cmake --preset "$target" && cmake --build --preset "$target" || break
+done
 ```
+
+ESP32-H21, ESP32-H4 and ESP32-S31 have native IEEE 802.15.4 and USB Serial/JTAG
+support in IDF 6.1, but remain **preview targets**, not production-qualified
+hardware. When using `idf.py` with those profiles, add its `--preview` flag.
+Zigbee 2.0.5 remains pinned; its upstream recommended baseline is still IDF
+5.5.4, with IDF 6.0 support introduced in Zigbee 2.0.1. This project's IDF 6.1
+builds do not replace hardware validation. Other ESP32 variants without a native
+802.15.4 radio would need an
+external radio and a different configuration, which this project does not support.
 
 Default partition layout fits 2 MB flash. OTA updates are not implemented.
 `sdkconfig.defaults` selects native USB Serial/JTAG as the primary console;
-if using an existing sdkconfig, check that setting in `idf.py menuconfig`.
+if using an existing sdkconfig, check that setting with the profile's `idf.py`
+`menuconfig` action.
 
 ## USB console / minicom
 
@@ -75,6 +120,7 @@ minicom -D /dev/cu.usbmodemXXXX -b 115200
 Disable **hardware and software flow control**, use 8N1, and leave local echo off.
 USB does not use the baud-rate setting electrically. Press Enter to get the
 `ckhaier>` prompt. `help` lists all commands (history and completion supported).
+`version` shows the firmware version, chip, ESP-IDF version and ELF SHA256.
 Don't run minicom and `idf.py monitor` against the same port at the same time.
 
 First setup (replace the GPIO placeholders with real, safe GPIO numbers):
@@ -326,11 +372,18 @@ Converter tests use the real `zigbee-herdsman-converters` APIs and mock endpoint
 including external-definition preparation with dummy devices, device matching,
 real ZCL frame parsing/custom-cluster routing, profiles, sensorless controls,
 whole-degree setpoints, fractional-request rounding, and temperature validation
-(validated with versions 26.108.1 and 26.115.1):
+(validated with versions 26.108.1 and 26.115.1; the lockfile pins 26.115.1).
+Use Node.js **24 LTS** (or the supported 22.x line, 22.2+):
 
 ```sh
-npm install --prefix build-host/converter-deps --no-audit --no-fund zigbee-herdsman-converters@26.115.1
-HAIER_ZHC_DIR="$PWD/build-host/converter-deps" node tests/test_converter.mjs
+npm ci --prefix tests --no-audit --no-fund
+npm test --prefix tests
+```
+
+Build profiles and release packaging have hardware-independent tests as well (Python 3.9+):
+
+```sh
+python3 -m unittest discover -s tests -p 'test_*.py' -v
 ```
 
 ## Source layout
@@ -343,3 +396,4 @@ HAIER_ZHC_DIR="$PWD/build-host/converter-deps" node tests/test_converter.mjs
 - `main/app_config.c`: validated persistent configuration.
 
 See [THIRD_PARTY.md](THIRD_PARTY.md) for source revisions and attribution.
+Original project code is [MIT licensed](LICENSE); third-party code retains its own terms.

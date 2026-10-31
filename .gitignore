@@ -6,3 +6,8 @@ sdkconfig.h2
 sdkconfig.*.old
 .DS_Store
 .vscode/
+CMakeUserPresets.json
+dist/
+node_modules/
+__pycache__/
+*.pyc
