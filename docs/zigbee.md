@@ -8,8 +8,38 @@ Basic manufacturer string, not an allocated CSA manufacturer ID.
 
 Use `zigbee2mqtt/ckl-haier.mjs` for Zigbee2MQTT, or implement the following in a
 ZHA quirk/other coordinator. The external converter is API-tested with
-`zigbee-herdsman-converters` **26.108.1**; on-air behavior still needs testing.
+`zigbee-herdsman-converters` **26.108.1** and **26.115.1**, including external
+definition preparation and device matching; on-air behavior still needs testing.
 For custom model identifiers, edit the converter's `zigbeeModel` list.
+
+## Loading the external converter
+
+Place the complete `ckl-haier.mjs` in `external_converters/` alongside Z2M's
+`configuration.yaml`. If external JavaScript is disabled, enable this trusted
+converter by merging the following into the existing configuration, then restart:
+
+```yaml
+advanced:
+  enable_external_js: true
+```
+
+External JavaScript can execute arbitrary code; enable only converters you trust.
+The device's actual Zigbee model ID must match `zigbeeModel`; its friendly name
+(such as `Bedroom AC`) is unrelated. After restarting, reconfigure the device.
+
+If the log says `Loaded external converter` followed by `Failed to load` or
+`Invalid external converter`, loading did **not** complete. Z2M may rename the
+file to `ckl-haier.mjs.invalid` and use another/generated definition instead.
+Replace it with the corrected file named **`ckl-haier.mjs`**, restart Z2M, and
+reconfigure. No firmware flash, factory reset, or re-pairing is needed for a
+converter-loading error.
+
+Older copies of this converter failed with `device?.getEndpoint is not a function`
+because ZHC supplies a dummy device during definition preparation. The corrected
+converter uses default exposes until a live endpoint is available. A generated
+thermostat definition may subsequently fail on optional attributes such as
+`runningState`; this converter deliberately configures only the implemented
+standard thermostat attributes.
 
 ## Standard clusters
 

@@ -277,11 +277,12 @@ v1 configuration migration, queue/failure/reconnection behavior, and upstream
 transport byte-stuffing/checksum/CRC handling. Service tests use a deterministic
 protocol/RTOS adapter; they are not hardware timing tests.
 
-Converter tests use the real `zigbee-herdsman-converters` APIs and mock endpoints
-(validated with version 26.108.1):
+Converter tests use the real `zigbee-herdsman-converters` APIs and mock endpoints,
+including external-definition preparation with dummy devices and device matching
+(validated with versions 26.108.1 and 26.115.1):
 
 ```sh
-npm install --prefix build-host/converter-deps --no-audit --no-fund zigbee-herdsman-converters@26.108.1
+npm install --prefix build-host/converter-deps --no-audit --no-fund zigbee-herdsman-converters@26.115.1
 HAIER_ZHC_DIR="$PWD/build-host/converter-deps" node tests/test_converter.mjs
 ```
 

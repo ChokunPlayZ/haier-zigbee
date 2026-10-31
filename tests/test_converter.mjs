@@ -10,7 +10,9 @@ const searchPaths = [process.env.HAIER_ZHC_DIR ?? process.cwd()];
 let source = await readFile(new URL('../zigbee2mqtt/ckl-haier.mjs', import.meta.url), 'utf8');
 source = source.replace(/'zigbee-herdsman-converters\/([^']+)'/g, (_, subpath) =>
     JSON.stringify(pathToFileURL(require.resolve(`zigbee-herdsman-converters/${subpath}`, {paths: searchPaths})).href));
-const {definition, extraFrom, extraTo, climateTo, climateFrom, advancedTo, properties} = await import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}`);
+source += '\n//# sourceURL=ckl-haier-converter-under-test.mjs';
+const {default: definition, extraFrom, extraTo, climateTo, climateFrom, advancedTo, properties} = await import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}`);
+const zhc = require(require.resolve('zigbee-herdsman-converters', {paths: searchPaths}));
 
 const calls = [];
 const cache = new Map([[0, 0], [2, 411], [3, 15], [4, 15], [5, 0]]);
@@ -29,23 +31,46 @@ const endpoint = {
     bind: async (...args) => calls.push(['bind', ...args]),
     configureReporting: async (...args) => calls.push(['reporting', ...args]),
 };
-const device = {getEndpoint: () => endpoint, addCustomCluster: (...args) => calls.push(['register', ...args])};
+const device = {
+    type: 'Router', modelID: 'CKL-Haier-Zigbee', manufacturerName: 'CKLabs', ieeeAddr: '0x00124b0000000001',
+    endpoints: [endpoint], getEndpoint: () => endpoint, addCustomCluster: (...args) => calls.push(['register', ...args]),
+};
 const meta = {device};
 
 assert.equal(definition.fromZigbee.every(Boolean), true);
 assert.equal(definition.toZigbee.every(Boolean), true);
 const flattened = (exposes) => exposes.flatMap((item) => item.features ? flattened(item.features) : [item]);
+// ZHC prepares external converters with a dummy device before a live device is available.
+for (const noDevice of [undefined, null, {}, {isDummyDevice: true}, {getEndpoint: () => undefined}, {getEndpoint: () => ({})},
+    {isDummyDevice: true, getEndpoint: () => { throw new Error('Dummy devices have no endpoints'); }}]) {
+    const defaults = flattened(definition.exposes(noDevice, {}));
+    assert(defaults.some((item) => item.property === 'ac_online'));
+    assert(defaults.some((item) => item.property === 'occupied_heating_setpoint' && item.value_step === 0.5));
+}
+const externalName = 'ckl-haier.mjs';
+zhc.addExternalDefinition({...definition, externalConverterName: externalName});
+let resolved;
+try {
+    resolved = await zhc.findByDevice(device);
+    assert.equal(resolved.externalConverterName, externalName);
+    assert.equal(resolved.model, definition.model);
+    assert.deepEqual(resolved.fromZigbee, definition.fromZigbee);
+} finally {
+    zhc.removeExternalDefinitions(externalName);
+}
 let features = flattened(definition.exposes(device));
 assert(features.some((item) => item.property === 'occupied_heating_setpoint' && item.value_step === 0.5));
 assert(features.some((item) => item.property === 'steri_clean'));
 assert(features.find((item) => item.property === 'preset').values.includes('sleep'));
 assert(!features.find((item) => item.property === 'preset').values.includes('comfort'));
-await definition.configure(device, {ID: 1});
+await resolved.configure(device, {ID: 1});
 assert(calls.some(([name]) => name === 'register'));
 assert(calls.some(([name, cluster]) => name === 'reporting' && cluster === 0xfc00));
 assert(!calls.some(([name, cluster, attrs]) => name === 'reporting' && cluster === 0xfc00 && attrs.some((attr) => attr.attribute.ID === 0x64)));
 for (const [name, cluster, attrs] of calls) {
     if (name === 'reporting' && cluster === 0xfc00) assert(attrs.every((attr) => Number.isInteger(attr.attribute.ID)));
+    if (name === 'reporting' && cluster === 'hvacThermostat')
+        assert(attrs.every((attr) => ['localTemp', 'systemMode', 'occupiedHeatingSetpoint', 'occupiedCoolingSetpoint'].includes(attr.attribute)));
 }
 await advancedTo.convertSet(endpoint, 'poll', true, meta);
 await advancedTo.convertSet(endpoint, 'custom_message', '01:4d01:YES', meta);

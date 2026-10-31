@@ -65,7 +65,11 @@ const writable = ['swing_mode', 'display', 'health', 'preset', 'quiet', 'beeper'
 const honOnly = ['quiet', 'beeper', 'vertical_airflow', 'horizontal_airflow', 'self_clean', 'steri_clean'];
 
 function cached(device, id, fallback) {
-    return device?.getEndpoint(1)?.getClusterAttributeValue(cluster, id) ?? fallback;
+    // ZHC calls exposes() with {isDummyDevice: true} while preparing definitions.
+    if (device?.isDummyDevice || typeof device?.getEndpoint !== 'function') return fallback;
+    const endpoint = device.getEndpoint(1);
+    if (typeof endpoint?.getClusterAttributeValue !== 'function') return fallback;
+    return endpoint.getClusterAttributeValue(cluster, id) ?? fallback;
 }
 
 function registerCluster(device) {
