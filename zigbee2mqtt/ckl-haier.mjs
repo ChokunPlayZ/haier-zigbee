@@ -1,12 +1,15 @@
 // External converter for Zigbee2MQTT. Copy to data/external_converters/.
 // Add custom model names to zigbeeModel below after using the firmware's `model` command.
+// Default: basic sensorless Off/Cool controls. Set the Z2M device option feature_profile: full for advanced models.
 import * as exposes from 'zigbee-herdsman-converters/lib/exposes';
 import * as fz from 'zigbee-herdsman-converters/converters/fromZigbee';
 import * as reporting from 'zigbee-herdsman-converters/lib/reporting';
+import * as store from 'zigbee-herdsman-converters/lib/store';
 
 const e = exposes.presets;
 const ea = exposes.access;
 const cluster = 0xfc00;
+const clusterName = 'cklHaier';
 const modes = ['off', 'auto', undefined, 'cool', 'heat', undefined, undefined, 'fan_only', 'dry'];
 // [attribute, ZCL type, enum values (or null), scale, unknown sentinel]
 export const properties = {
@@ -64,6 +67,23 @@ const actions = ['self_clean', 'steri_clean', 'power_toggle', 'reset_protocol'];
 const writable = ['swing_mode', 'display', 'health', 'preset', 'quiet', 'beeper', 'vertical_airflow', 'horizontal_airflow', ...actions];
 const honOnly = ['quiet', 'beeper', 'vertical_airflow', 'horizontal_airflow', 'self_clean', 'steri_clean'];
 
+function profileOptions(device, options) {
+    return options ?? (device?.ieeeAddr ? store.getValue(device.ieeeAddr, 'ckl_haier_options', {}) : {});
+}
+
+function isBasic(device, options) { return profileOptions(device, options).feature_profile !== 'full'; }
+function hasRoomTemperature(device, options) {
+    const settings = profileOptions(device, options);
+    return settings.room_temperature ?? !isBasic(device, settings);
+}
+function hasClimateEntity(device, options) {
+    return !isBasic(device, options) || profileOptions(device, options).climate_entity === true;
+}
+
+function modeMask(device, options) {
+    return cached(device, 2, 411) & (isBasic(device, options) ? 9 : 411); // basic: off/cool only
+}
+
 function cached(device, id, fallback) {
     // ZHC calls exposes() with {isDummyDevice: true} while preparing definitions.
     if (device?.isDummyDevice || typeof device?.getEndpoint !== 'function') return fallback;
@@ -73,25 +93,28 @@ function cached(device, id, fallback) {
 }
 
 function registerCluster(device) {
-    device.addCustomCluster('cklHaier', {
+    device.addCustomCluster(clusterName, {
+        name: clusterName,
         ID: cluster,
-        attributes: Object.fromEntries(Object.entries(properties).map(([key, [ID, type]]) => [key, {ID, type}])),
+        attributes: Object.fromEntries(Object.entries(properties).map(([name, [ID, type]]) => [name, {name, ID, type}])),
         commands: {
-            poll: {ID: 0, parameters: []},
-            custom_message: {ID: 1, parameters: [{name: 'ack', type: 0x20}, {name: 'frame_type', type: 0x20}, {name: 'data', type: 0x41}]},
+            poll: {name: 'poll', ID: 0, parameters: []},
+            custom_message: {name: 'custom_message', ID: 1, parameters: [{name: 'ack', type: 0x20}, {name: 'frame_type', type: 0x20}, {name: 'data', type: 0x41}]},
         },
         commandsResponse: {},
     });
 }
 
 export const extraFrom = {
-    cluster,
+    cluster: clusterName,
     type: ['attributeReport', 'readResponse'],
-    convert: (model, msg) => {
+    convert: (model, msg, publish, options) => {
         const result = {};
+        const basic = isBasic(msg.device, options);
         for (const [key, [id, type, values, scale = 1, unknown]] of Object.entries(properties)) {
             let value = msg.data[key] ?? msg.data[id];
             if (value === undefined || actions.includes(key)) continue;
+            if (basic && key !== 'ac_online' && key !== 'swing_mode') continue;
             if (type === 0x29 && value === 0x8000) value = -32768;
             if (unknown !== undefined && value === unknown) value = null;
             else if (values) value = values[value] ?? 'unknown';
@@ -104,15 +127,26 @@ export const extraFrom = {
             } else if (typeof value === 'number') value = Math.round(value / scale * 10000) / 10000;
             result[key] = value;
         }
+        if (basic && ['off', 'vertical', 'horizontal', 'both'].includes(result.swing_mode))
+            result.swing_mode = result.swing_mode === 'off' ? 'off' : 'on';
         msg.endpoint?.saveClusterAttributeKeyValue(cluster, msg.data);
         return result;
     },
 };
 
+// Before custom-cluster registration, herdsman can still deliver the numeric ID.
+export const extraFromUnregistered = {...extraFrom, cluster};
+
 export const extraTo = {
     key: Object.keys(properties),
     convertSet: async (entity, key, value, meta) => {
         if (!writable.includes(key)) throw new Error(`${key} is read-only`);
+        const basic = isBasic(meta.device, meta.options);
+        if (basic && key !== 'swing_mode') throw new Error(`${key} requires feature_profile: full`);
+        if (basic && key === 'swing_mode') {
+            if (value !== 'off' && value !== 'on') throw new Error('Basic swing expects off/on');
+            if (value === 'on') value = profileOptions(meta.device, meta.options).swing_axis ?? 'vertical';
+        }
         const protocol = cached(meta.device, 0, 0);
         const method = cached(meta.device, 5, 0);
         if (method === 2 && key !== 'reset_protocol') throw new Error('AC is in monitor-only mode');
@@ -145,9 +179,10 @@ export const climateTo = {
         if (cached(meta.device, 5, 0) === 2) throw new Error('AC is in monitor-only mode');
         if (key === 'system_mode') {
             const raw = modes.indexOf(value);
-            if (raw < 0 || !(cached(meta.device, 2, 411) & (1 << raw))) throw new Error(`Unsupported mode: ${value}`);
+            if (raw < 0 || !(modeMask(meta.device, meta.options) & (1 << raw))) throw new Error(`Unsupported mode: ${value}`);
             await entity.write('hvacThermostat', {systemMode: raw});
         } else if (key === 'fan_mode') {
+            if (isBasic(meta.device, meta.options)) throw new Error('Fan control requires feature_profile: full');
             const raw = {off: 0, low: 1, medium: 2, high: 3, auto: 5}[value];
             if (raw === undefined) throw new Error(`Unsupported fan: ${value}`);
             await entity.write('hvacFanCtrl', {fanMode: raw});
@@ -166,6 +201,16 @@ export const climateTo = {
     },
 };
 
+export const powerTo = {
+    key: ['ac_power'],
+    convertSet: async (entity, key, value, meta) => {
+        if (!['ON', 'OFF', true, false].includes(value)) throw new Error('AC power expects ON/OFF');
+        // Unlike the read-only `power` measurement in watts, this is an actual control.
+        await climateTo.convertSet(entity, 'system_mode', value === 'ON' || value === true ? 'cool' : 'off', meta);
+    },
+    convertGet: async (entity) => entity.read('hvacThermostat', ['systemMode']),
+};
+
 export const advancedTo = {
     key: ['poll', 'custom_message'],
     convertSet: async (entity, key, value, meta) => {
@@ -173,6 +218,7 @@ export const advancedTo = {
             if (value !== true) throw new Error('Write true to poll');
             await entity.command(cluster, 'poll', {}, {});
         } else {
+            if (isBasic(meta.device, meta.options)) throw new Error('Custom messages require feature_profile: full');
             if (cached(meta.device, 5, 0) === 2) throw new Error('AC is in monitor-only mode');
             if (typeof value !== 'string' || !/^[0-9a-f]{2}:[0-9a-f]{0,480}:YES$/i.test(value))
                 throw new Error('Custom message format: TYPE_HEX:PAYLOAD_HEX:YES (dangerous; expert use only)');
@@ -187,10 +233,27 @@ export const climateFrom = {
     ...fz.thermostat,
     convert: (...args) => {
         const result = fz.thermostat.convert(...args);
+        const [, msg, , options, meta] = args;
+        const device = msg.device ?? meta?.device;
         const value = args[1].data.localTemp;
-        if (value === -32768 || value === 32768) result.local_temperature = null;
+        if (value === -32768 || value === 32768 || !hasRoomTemperature(device, options)) result.local_temperature = null;
+        if (!hasRoomTemperature(device, options) && !hasClimateEntity(device, options)) delete result.local_temperature;
+        if (modes.includes(result.system_mode) && result.system_mode !== undefined)
+            result.ac_power = result.system_mode === 'off' ? 'OFF' : 'ON';
+        if (isBasic(device, options)) {
+            // Both standard setpoints represent the same AC target; expose a cooling setpoint here.
+            if (result.occupied_cooling_setpoint === undefined && result.occupied_heating_setpoint !== undefined)
+                result.occupied_cooling_setpoint = result.occupied_heating_setpoint;
+            for (const key of Object.keys(result))
+                if (!['system_mode', 'occupied_cooling_setpoint', 'local_temperature', 'ac_power'].includes(key)) delete result[key];
+        }
         return result;
     },
+};
+
+export const fanFrom = {
+    ...fz.fan,
+    convert: (...args) => isBasic(args[1].device ?? args[4]?.device, args[3]) ? {} : fz.fan.convert(...args),
 };
 
 export const definition = {
@@ -198,23 +261,60 @@ export const definition = {
     model: 'CKL-Haier-Zigbee',
     vendor: 'CKLabs',
     description: 'Haier hOn/SmartAir2 UART to Zigbee adapter',
-    fromZigbee: [climateFrom, fz.fan, extraFrom],
-    toZigbee: [climateTo, extraTo, advancedTo],
+    version: '0.0.1',
+    fromZigbee: [climateFrom, fanFrom, extraFrom, extraFromUnregistered],
+    toZigbee: [climateTo, powerTo, extraTo, advancedTo],
+    options: [
+        e.enum('feature_profile', ea.SET, ['basic', 'full']).withDescription('Default basic: Off/Cool, target temperature and swing. Full enables optional controls and diagnostics.'),
+        e.enum('swing_axis', ea.SET, ['vertical', 'horizontal', 'both']).withDescription('Axis used by basic swing ON; default vertical. Select only an axis your AC supports.'),
+        e.binary('room_temperature', ea.SET, true, false).withDescription('Use the AC-reported room temperature. Default false in basic, true in full. Not needed to control the AC.'),
+        e.binary('climate_entity', ea.SET, true, false).withDescription('Basic profile: use an HA climate card instead of separate mode/target/swing controls. Default false; Z2M climate discovery creates a room-temperature placeholder even if the AC has no sensor.'),
+    ],
     onEvent: async (event) => {
+        if (event.type === 'stop') { store.clearValue(event.data.ieeeAddr, 'ckl_haier_options'); return; }
+        if (event.type === 'start' || event.type === 'deviceOptionsChanged') {
+            store.putValue(event.data.device.ieeeAddr, 'ckl_haier_options', event.data.options ?? {});
+            if (event.type === 'deviceOptionsChanged') event.data.deviceExposesChanged?.();
+        }
         if (event.type === 'start') registerCluster(event.data.device);
     },
-    exposes: (device) => {
+    exposes: (device, options) => {
         const protocol = cached(device, 0, 0), method = cached(device, 5, 0);
         const rw = method === 2 ? ea.STATE_GET : ea.ALL;
-        const modeMask = cached(device, 2, 411), swingMask = cached(device, 3, 15), presetMask = cached(device, 4, 31);
-        const result = [
-            e.climate().withSetpoint('occupied_heating_setpoint', 16, 30, protocol === 0 && method === 1 ? 1 : 0.5, rw)
-                .withLocalTemperature(ea.STATE_GET).withSystemMode(modes.filter((mode, i) => mode && (modeMask & (1 << i))), rw)
-                .withFanMode(['off', 'low', 'medium', 'high', 'auto'], rw),
-            e.binary('ac_online', ea.STATE_GET, true, false).withDescription('Recent confirmed AC UART status'),
-            e.enum('swing_mode', rw, properties.swing_mode[2].filter((_, i) => swingMask & (1 << i))),
-            e.enum('preset', rw, properties.preset[2].filter((_, i) => (presetMask & (1 << i)) && i !== (protocol === 0 ? 4 : 3))),
+        const basic = isBasic(device, options);
+        const supportedModeMask = modeMask(device, options), swingMask = cached(device, 3, 15), presetMask = cached(device, 4, 31);
+        const temperature = hasRoomTemperature(device, options);
+        const step = protocol === 0 && method === 1 ? 1 : 0.5;
+        const common = [
+            e.binary('ac_power', rw, 'ON', 'OFF').withLabel('AC power').withDescription('ON selects Cool and powers on; OFF powers off. Not the power-consumption measurement.'),
+            e.binary('ac_online', ea.STATE_GET, true, false).withCategory('diagnostic').withDescription('Recent confirmed AC UART status; false means UART setup/communication needs attention'),
         ];
+        if (!hasClimateEntity(device, options)) {
+            // Z2M's climate discovery requires room temperature and adds a sensor automatically.
+            // Simple controls avoid creating an unknown sensor for genuinely sensorless models.
+            return [
+                e.enum('system_mode', rw, modes.filter((mode, i) => mode && (supportedModeMask & (1 << i)))).withLabel('AC mode'),
+                e.numeric('occupied_cooling_setpoint', rw).withLabel('Target temperature').withUnit('°C')
+                    .withValueMin(16).withValueMax(30).withValueStep(step),
+                e.enum('swing_mode', rw, ['off', 'on']),
+                ...common,
+                ...(temperature ? [e.numeric('local_temperature', ea.STATE_GET).withUnit('°C').withLabel('Room temperature')] : []),
+            ];
+        }
+        const climate = e.climate().withSetpoint(basic ? 'occupied_cooling_setpoint' : 'occupied_heating_setpoint',
+            16, 30, step, rw)
+            // Z2M's HA discovery requires this feature, even when the AC has no room sensor.
+            // Keep it null and non-readable rather than inventing a measurement or blocking controls.
+            .withLocalTemperature(temperature ? ea.STATE_GET : ea.STATE, temperature ? undefined : 'Not reported by this AC; no effect on power or target temperature')
+            .withSystemMode(modes.filter((mode, i) => mode && (supportedModeMask & (1 << i))), rw)
+            .withSwingMode(basic ? ['off', 'on'] : properties.swing_mode[2].filter((_, i) => swingMask & (1 << i)), rw);
+        const result = [
+            climate,
+            ...common,
+        ];
+        if (basic) return result;
+        climate.withFanMode(['off', 'low', 'medium', 'high', 'auto'], rw);
+        result.push(e.enum('preset', rw, properties.preset[2].filter((_, i) => (presetMask & (1 << i)) && i !== (protocol === 0 ? 4 : 3))));
         for (const key of ['display', 'health', ...(protocol === 0 ? ['quiet', 'beeper'] : [])])
             result.push(e.binary(key, rw, true, false));
         if (protocol === 0) {
@@ -225,6 +325,7 @@ export const definition = {
                 ['expansion_valve_opening', '%'], ['error_code', undefined], ['alarm_count', undefined]]) {
                 const expose = e.numeric(key, ea.STATE_GET);
                 if (unit) expose.withUnit(unit);
+                if (key === 'power') expose.withLabel('Power consumption').withDescription('Measured electrical consumption in watts; not an on/off control');
                 result.push(expose);
             }
             for (const key of ['outdoor_fan', 'defrost', 'compressor', 'indoor_fan', 'four_way_valve', 'indoor_electric_heating', 'cleaning_status'])
@@ -246,15 +347,24 @@ export const definition = {
     configure: async (device, coordinatorEndpoint) => {
         registerCluster(device);
         const endpoint = device.getEndpoint(1);
-        await reporting.bind(endpoint, coordinatorEndpoint, ['hvacThermostat', 'hvacFanCtrl', cluster]);
+        const basic = isBasic(device);
+        const temperature = hasRoomTemperature(device);
+        await reporting.bind(endpoint, coordinatorEndpoint, ['hvacThermostat', ...(!basic ? ['hvacFanCtrl'] : []), cluster]);
         endpoint.saveClusterAttributeKeyValue(cluster, await endpoint.read(cluster, [0, 1, 2, 3, 4, 5]));
-        await reporting.thermostatTemperature(endpoint);
+        if (temperature) await reporting.thermostatTemperature(endpoint);
         await reporting.thermostatSystemMode(endpoint);
-        await reporting.thermostatOccupiedHeatingSetpoint(endpoint);
         await reporting.thermostatOccupiedCoolingSetpoint(endpoint);
-        await reporting.fanMode(endpoint);
+        if (!basic) {
+            await reporting.thermostatOccupiedHeatingSetpoint(endpoint);
+            await reporting.fanMode(endpoint);
+        }
+        // Configure reporting does not guarantee an immediate report for unchanged values.
+        // Read mode/target now so HA's power control and setpoint do not remain empty.
+        await endpoint.read('hvacThermostat', ['systemMode', 'occupiedCoolingSetpoint', ...(!basic ? ['occupiedHeatingSetpoint'] : [])]);
+        if (temperature) await endpoint.read('hvacThermostat', ['localTemp']);
+        if (!basic) await endpoint.read('hvacFanCtrl', ['fanMode']);
         const protocol = cached(device, 0, 0);
-        const ids = Object.entries(properties).filter(([key]) => !actions.includes(key) && key !== 'raw_status' &&
+        const ids = Object.entries(properties).filter(([key]) => (!basic || ['ac_online', 'swing_mode'].includes(key)) && !actions.includes(key) && key !== 'raw_status' &&
             key !== 'status_sequence' && key !== 'custom_reply' && (protocol === 0 || !honOnly.includes(key)) &&
             !(protocol === 1 && properties[key][0] >= 0x18 && properties[key][0] <= 0x52)).map(([, [ID, type]]) => ({ID, type}));
         // Keep frames small; raw status is deliberately opt-in (GET only by default).

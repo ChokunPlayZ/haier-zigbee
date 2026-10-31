@@ -5,6 +5,11 @@ Reference: `paveldn/haier-esphome` commit
 host-tested, **not verified on every appliance or on physical Zigbee hardware**.
 Protocol support never guarantees that a particular AC implements a feature.
 
+The Zigbee2MQTT converter defaults to a **basic** cooling-only profile to avoid
+advertising unsupported features. Select `feature_profile: full` for the optional
+controls and telemetry in this table; the underlying firmware support is unchanged.
+See [basic/full profile setup](zigbee.md#basic-and-full-profiles).
+
 | Upstream Haier feature | hOn | SmartAir2 | Native interface |
 | --- | --- | --- | --- |
 | Power on/off/toggle; climate modes | Yes | Yes | Standard thermostat, console; toggle in private cluster |

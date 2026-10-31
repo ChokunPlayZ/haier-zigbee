@@ -41,6 +41,85 @@ thermostat definition may subsequently fail on optional attributes such as
 `runningState`; this converter deliberately configures only the implemented
 standard thermostat attributes.
 
+## Basic and full profiles
+
+The converter now defaults to **`feature_profile: basic`** for cooling-only models
+that do not report optional sensors or support advanced controls. This is a Z2M
+device option, **not a firmware change**. Replace the converter, restart Z2M, and
+reconfigure the device to refresh reporting and Home Assistant discovery.
+
+Basic exposes:
+
+- Separate controls for **Off/Cool**, target temperature (16–30 °C), and swing
+  **off/on**. Heating, fan controls, presets, cleaning, and advanced sensors are hidden.
+- **AC power** (`ac_power`): **ON selects Cool and powers on; OFF powers off**.
+  This is distinct from the full profile's **Power consumption** (`power`, watts),
+  which is a read-only measurement and cannot turn the AC on.
+- **AC online**, a diagnostic for the AC UART connection, not Zigbee network availability.
+
+Set the device options in Z2M's **Settings (specific)**, or merge into its entry
+in `configuration.yaml`:
+
+```yaml
+devices:
+  '0x00124b0000000001':
+    friendly_name: Bedroom AC
+    feature_profile: basic
+    swing_axis: vertical
+    room_temperature: false
+    climate_entity: false
+```
+
+Use your device's IEEE address and keep its existing settings. `swing_axis` can be
+`vertical` (default), `horizontal`, or `both`; choose only what the AC supports.
+These options adapt presentation and commands, not the appliance's capabilities.
+
+**No room-temperature report is needed for power, target, or swing.** The basic
+profile uses a mode selector, target-temperature number, and swing selector rather
+than a climate entity, so it creates no unknown room-temperature entity at all.
+It never substitutes a fake measurement or gates commands on room temperature.
+Set `room_temperature: true` only when the AC actually reports a valid measurement;
+this explicitly opts into a room-temperature sensor.
+
+If you prefer a climate card, set **`climate_entity: true`**. Z2M's HA climate
+discovery currently requires a `local_temperature` feature and automatically
+creates a sensor from it. Without an actual room sensor, that feature stays
+unpolled and `null`; HA may show `—` and an unknown room-temperature entity.
+Power, target, and swing still work independently. The default separate-control
+presentation avoids this Z2M limitation without inventing data.
+
+Choose **`feature_profile: full`** to restore the complete optional controls and
+diagnostics. Room-temperature reporting defaults to enabled in full, but can still
+be disabled explicitly. Restart Z2M after changing profile, then reconfigure so
+reporting matches the chosen options. No re-pairing or firmware flashing is needed.
+
+For basic units rejecting extended UART requests, the existing USB console can
+disable them and restrict appliance modes too:
+
+```text
+options big-data off
+options modes 9
+options presets 1
+reboot
+```
+
+`9` enables only Off/Cool and `1` only the none preset. This changes saved firmware
+configuration but does not erase the Zigbee network. It is separate from the Z2M
+profile. Full protocol support remains available by restoring the other masks.
+
+If **AC online is false**, hiding unsupported sensors is not enough: the firmware
+has no recent valid UART status and deliberately rejects writes rather than
+constructing unsafe packets. Check `ac status`, `ac raw`, and startup/UART logs in
+the USB console; verify protocol, wiring, and packet layout. A missing room sensor
+does not by itself mean the whole control status is missing. Do not bypass this
+fresh-status requirement or fabricate room temperature to make controls appear online.
+
+Private reports are decoded under herdsman's registered name `cklHaier` (or numeric
+ID before registration). Older converter copies omitted cluster/attribute names
+and matched only the numeric ID, preventing correct routing/caching even when
+the firmware sent valid reports. The updated converter supplies complete names
+and handles both forms.
+
 ## Standard clusters
 
 - Thermostat: local temperature, system mode, occupied heating/cooling setpoints,
@@ -153,13 +232,19 @@ ordinary controls. Converter example (a status query, not a destructive command)
 {"custom_message":"01:4d01:YES"}
 ```
 
-Other MQTT examples: `{"preset":"boost"}`, `{"vertical_airflow":"up"}`,
+Basic MQTT examples: `{"ac_power":"ON"}`, `{"system_mode":"off"}`,
+`{"occupied_cooling_setpoint":24}`, `{"swing_mode":"on"}`.
+
+Full-profile MQTT examples: `{"preset":"boost"}`, `{"vertical_airflow":"up"}`,
 `{"self_clean":true}`, `{"reset_protocol":true}`, `{"poll":true}`.
 
 ## Reporting and coordination
 
-The supplied converter binds standard and private clusters, reads capabilities,
-and configures ordinary attributes with a 1 s minimum and 300 s maximum interval.
+The supplied converter binds thermostat/private clusters, reads capabilities and
+the initial mode/target, and configures the selected profile's reporting. The
+basic profile does not read or configure room-temperature, fan, or advanced
+sensor reporting. Full additionally binds the fan cluster and configures optional
+attributes. Private reports use a 1 s minimum and 300 s maximum interval.
 Raw status/custom payloads and per-status sequence reporting are **opt-in** to
 avoid flooding the network or requiring fragmented reports. GET remains available;
 after custom-reply sequence changes, GET the reply type and payload. Private

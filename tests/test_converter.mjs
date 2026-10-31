@@ -11,8 +11,9 @@ let source = await readFile(new URL('../zigbee2mqtt/ckl-haier.mjs', import.meta.
 source = source.replace(/'zigbee-herdsman-converters\/([^']+)'/g, (_, subpath) =>
     JSON.stringify(pathToFileURL(require.resolve(`zigbee-herdsman-converters/${subpath}`, {paths: searchPaths})).href));
 source += '\n//# sourceURL=ckl-haier-converter-under-test.mjs';
-const {default: definition, extraFrom, extraTo, climateTo, climateFrom, advancedTo, properties} = await import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}`);
+const {default: definition, extraFrom, extraTo, climateTo, climateFrom, powerTo, advancedTo, properties} = await import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}`);
 const zhc = require(require.resolve('zigbee-herdsman-converters', {paths: searchPaths}));
+const {Zcl} = require(require.resolve('zigbee-herdsman', {paths: searchPaths}));
 
 const calls = [];
 const cache = new Map([[0, 0], [2, 411], [3, 15], [4, 15], [5, 0]]);
@@ -35,7 +36,9 @@ const device = {
     type: 'Router', modelID: 'CKL-Haier-Zigbee', manufacturerName: 'CKLabs', ieeeAddr: '0x00124b0000000001',
     endpoints: [endpoint], getEndpoint: () => endpoint, addCustomCluster: (...args) => calls.push(['register', ...args]),
 };
-const meta = {device};
+const fullOptions = {feature_profile: 'full'};
+const meta = {device, options: fullOptions};
+const basicMeta = {device, options: {}};
 
 assert.equal(definition.fromZigbee.every(Boolean), true);
 assert.equal(definition.toZigbee.every(Boolean), true);
@@ -45,7 +48,8 @@ for (const noDevice of [undefined, null, {}, {isDummyDevice: true}, {getEndpoint
     {isDummyDevice: true, getEndpoint: () => { throw new Error('Dummy devices have no endpoints'); }}]) {
     const defaults = flattened(definition.exposes(noDevice, {}));
     assert(defaults.some((item) => item.property === 'ac_online'));
-    assert(defaults.some((item) => item.property === 'occupied_heating_setpoint' && item.value_step === 0.5));
+    assert(defaults.some((item) => item.property === 'occupied_cooling_setpoint' && item.value_step === 0.5));
+    assert.doesNotThrow(() => definition.exposes(noDevice, fullOptions));
 }
 const externalName = 'ckl-haier.mjs';
 zhc.addExternalDefinition({...definition, externalConverterName: externalName});
@@ -58,7 +62,78 @@ try {
 } finally {
     zhc.removeExternalDefinitions(externalName);
 }
-let features = flattened(definition.exposes(device));
+// The default profile must be usable without room temperature or any fancy features.
+const basicFeatures = flattened(definition.exposes(device, {}));
+assert.deepEqual(basicFeatures.map((item) => item.property), ['system_mode', 'occupied_cooling_setpoint', 'swing_mode', 'ac_power', 'ac_online']);
+assert.deepEqual(basicFeatures.find((item) => item.property === 'system_mode').values, ['off', 'cool']);
+assert.deepEqual(basicFeatures.find((item) => item.property === 'swing_mode').values, ['off', 'on']);
+assert(!definition.exposes(device, {}).some((item) => item.type === 'climate')); // no automatically generated unknown room sensor
+const basicClimate = flattened(definition.exposes(device, {climate_entity: true}));
+assert.equal(basicClimate.find((item) => item.property === 'local_temperature').access, 1); // optional HA climate compatibility placeholder, not polled
+assert.deepEqual(basicClimate.find((item) => item.property === 'system_mode').values, ['off', 'cool']);
+assert(flattened(definition.exposes(device, {room_temperature: true})).some((item) => item.property === 'local_temperature'));
+assert(basicFeatures.find((item) => item.property === 'ac_power').access & 2);
+await resolved.configure(device, {ID: 1});
+assert(calls.some(([name, cl, attributes]) => name === 'read' && cl === 'hvacThermostat' && attributes.includes('systemMode') && attributes.includes('occupiedCoolingSetpoint')));
+assert(!calls.some(([name, cl, attributes]) => ['read', 'reporting', 'bind'].includes(name) && cl === 'hvacFanCtrl'));
+assert(!calls.some(([name, cl, attributes]) => name === 'read' && cl === 'hvacThermostat' && attributes.includes('localTemp')));
+for (const [name, cl, attributes] of calls) {
+    if (name === 'reporting' && cl === 'hvacThermostat') assert(attributes.every((attr) => ['systemMode', 'occupiedCoolingSetpoint'].includes(attr.attribute)));
+    if (name === 'reporting' && cl === 0xfc00) assert(attributes.every((attr) => [1, 0x10].includes(attr.attribute.ID)));
+}
+// Mirror Z2M's strict converter selection after herdsman names the registered cluster.
+const clusterDefinition = calls.find(([name]) => name === 'register')[2];
+const customClusters = {cklHaier: clusterDefinition};
+const registeredCluster = Zcl.Utils.getCluster(0xfc00, undefined, customClusters);
+assert.equal(registeredCluster.name, 'cklHaier');
+for (const [name, [id]] of Object.entries(properties)) assert.equal(Zcl.Utils.getClusterAttribute(registeredCluster, id).name, name);
+assert.equal(Zcl.Utils.getClusterCommand(registeredCluster, 0).name, 'poll');
+assert.equal(Zcl.Utils.getClusterCommand(registeredCluster, 1).name, 'custom_message');
+const report = Zcl.Frame.create(Zcl.FrameType.GLOBAL, Zcl.Direction.SERVER_TO_CLIENT, true, undefined, 1, 'report', 0xfc00,
+    [{attrId: 1, dataType: 0x10, attrData: 1}, {attrId: 0x10, dataType: 0x30, attrData: 1}, {attrId: 0x35, dataType: 0x21, attrData: 0xffff}], customClusters);
+const parsedReport = Zcl.Frame.fromBuffer(0xfc00, report.header, report.toBuffer(), customClusters);
+const reportData = Object.fromEntries(parsedReport.payload.map((entry) => [Zcl.Utils.getClusterAttribute(parsedReport.cluster, entry.attrId).name, entry.attrData]));
+for (const reportedCluster of [registeredCluster.name, 0xfc00]) {
+    const converters = resolved.fromZigbee.filter((converter) => converter.cluster === reportedCluster && converter.type.includes('attributeReport'));
+    assert.equal(converters.length, 1);
+    const decoded = converters[0].convert({}, {cluster: reportedCluster, device, endpoint, data: reportData}, () => {}, {});
+    assert.deepEqual(decoded, {ac_online: true, swing_mode: 'on'});
+}
+const customCommand = Zcl.Frame.create(Zcl.FrameType.SPECIFIC, Zcl.Direction.CLIENT_TO_SERVER, true, undefined, 2, 'custom_message', 0xfc00,
+    {ack: 0xa5, frame_type: 1, data: Buffer.from([0x4d, 1])}, customClusters);
+assert.deepEqual(customCommand.toBuffer().subarray(-5), Buffer.from([0xa5, 1, 2, 0x4d, 1]));
+const decodeClimate = (data, options = {}) => climateFrom.convert({}, {device, data}, () => {}, options, {device});
+assert.deepEqual(decodeClimate({systemMode: 0, occupiedCoolingSetpoint: 2400}),
+    {system_mode: 'off', occupied_cooling_setpoint: 24, ac_power: 'OFF'});
+assert.deepEqual(decodeClimate({systemMode: 3, occupiedCoolingSetpoint: 2450, localTemp: 0xffff}),
+    {system_mode: 'cool', occupied_cooling_setpoint: 24.5, ac_power: 'ON'});
+assert.equal(decodeClimate({occupiedHeatingSetpoint: 2300}).occupied_cooling_setpoint, 23);
+assert.equal(decodeClimate({localTemp: 0}).local_temperature, undefined); // models with zero placeholders are not fake 0 C sensors
+assert.equal(decodeClimate({systemMode: 3}, {climate_entity: true}).local_temperature, null);
+await powerTo.convertSet(endpoint, 'ac_power', 'ON', basicMeta);
+assert.deepEqual(calls.at(-1), ['write', 'hvacThermostat', {systemMode: 3}]);
+await powerTo.convertSet(endpoint, 'ac_power', 'OFF', basicMeta);
+assert.deepEqual(calls.at(-1), ['write', 'hvacThermostat', {systemMode: 0}]);
+await climateTo.convertSet(endpoint, 'occupied_cooling_setpoint', 24.5, basicMeta);
+assert.deepEqual(calls.at(-1), ['write', 'hvacThermostat', {occupiedCoolingSetpoint: 2450}]);
+await assert.rejects(powerTo.convertSet(endpoint, 'ac_power', '', basicMeta));
+await assert.rejects(climateTo.convertSet(endpoint, 'system_mode', 'heat', basicMeta));
+await assert.rejects(climateTo.convertSet(endpoint, 'fan_mode', 'auto', basicMeta));
+await assert.rejects(extraTo.convertSet(endpoint, 'self_clean', true, basicMeta));
+await assert.rejects(advancedTo.convertSet(endpoint, 'custom_message', '01:4d01:YES', basicMeta));
+await extraTo.convertSet(endpoint, 'swing_mode', 'on', basicMeta);
+assert.deepEqual(calls.at(-1), ['write', 0xfc00, {16: {value: 1, type: 0x30}}]);
+await extraTo.convertSet(endpoint, 'swing_mode', 'on', {device, options: {swing_axis: 'horizontal'}});
+assert.deepEqual(calls.at(-1), ['write', 0xfc00, {16: {value: 2, type: 0x30}}]);
+await extraTo.convertSet(endpoint, 'swing_mode', 'off', basicMeta);
+assert.deepEqual(calls.at(-1), ['write', 0xfc00, {16: {value: 0, type: 0x30}}]);
+cache.set(5, 2);
+assert(!(flattened(definition.exposes(device, {})).find((item) => item.property === 'ac_power').access & 2));
+await assert.rejects(powerTo.convertSet(endpoint, 'ac_power', 'ON', basicMeta));
+cache.set(5, 0);
+calls.length = 0;
+await definition.onEvent({type: 'start', data: {device, options: fullOptions}});
+let features = flattened(definition.exposes(device, fullOptions));
 assert(features.some((item) => item.property === 'occupied_heating_setpoint' && item.value_step === 0.5));
 assert(features.some((item) => item.property === 'steri_clean'));
 assert(features.find((item) => item.property === 'preset').values.includes('sleep'));
@@ -92,13 +167,13 @@ assert.deepEqual(calls.at(-1), ['write', 'hvacThermostat', {occupiedHeatingSetpo
 for (const value of [NaN, Infinity, '24', 15, 31, 24.25])
     await assert.rejects(climateTo.convertSet(endpoint, 'occupied_heating_setpoint', value, meta));
 cache.set(5, 1);
-features = flattened(definition.exposes(device));
+features = flattened(definition.exposes(device, fullOptions));
 assert(features.find((item) => item.property === 'occupied_heating_setpoint').value_step === 1);
 assert(!features.some((item) => item.property === 'steri_clean'));
 await assert.rejects(climateTo.convertSet(endpoint, 'occupied_heating_setpoint', 24.5, meta));
 await assert.rejects(extraTo.convertSet(endpoint, 'steri_clean', true, meta));
 cache.set(5, 2);
-features = flattened(definition.exposes(device));
+features = flattened(definition.exposes(device, fullOptions));
 assert(!features.some((item) => item.property === 'self_clean'));
 assert.equal(features.find((item) => item.property === 'display').access & 2, 0);
 await assert.rejects(climateTo.convertSet(endpoint, 'system_mode', 'cool', meta));
@@ -106,7 +181,7 @@ await assert.rejects(extraTo.convertSet(endpoint, 'display', true, meta));
 await assert.rejects(advancedTo.convertSet(endpoint, 'custom_message', '01:4d01:YES', meta));
 await extraTo.convertSet(endpoint, 'reset_protocol', true, meta);
 cache.set(5, 0); cache.set(0, 1); cache.set(4, 23);
-features = flattened(definition.exposes(device));
+features = flattened(definition.exposes(device, fullOptions));
 assert(!features.some((item) => item.property === 'beeper' || item.property === 'self_clean'));
 assert(features.find((item) => item.property === 'preset').values.includes('comfort'));
 await assert.rejects(extraTo.convertSet(endpoint, 'beeper', true, meta));
@@ -116,11 +191,18 @@ await assert.rejects(climateTo.convertSet(endpoint, 'system_mode', 'cool', meta)
 const decoded = extraFrom.convert({}, {data: {
     1: 1, 0x20: 5000, 0x21: -32768, 0x35: 0xffff, 0x37: 123, 0x38: 4095,
     0x40: 2, 0x51: 0x8000000000000001n, 0x64: Buffer.from([0x6d, 1]), preset: 4,
-}});
+}}, () => {}, fullOptions);
 assert.deepEqual(decoded, {ac_online: true, humidity: 50, outdoor_temperature: null, power: null,
     compressor_current: 12.3, expansion_valve_opening: 100, outdoor_fan: 'unavailable',
     active_alarms: '0x8000000000000001', raw_status: '6d01', preset: 'comfort'});
-assert.equal(climateFrom.convert({}, {data: {localTemp: -32768}}, () => {}, {}, {}).local_temperature, null);
+assert.equal(climateFrom.convert({}, {data: {localTemp: -32768}}, () => {}, fullOptions, {}).local_temperature, null);
+assert.equal(decodeClimate({localTemp: 2450}, {feature_profile: 'full', room_temperature: false}).local_temperature, null);
+assert.equal(decodeClimate({localTemp: 2450}, fullOptions).local_temperature, 24.5);
+let changed = 0;
+await definition.onEvent({type: 'deviceOptionsChanged', data: {device, options: {}, deviceExposesChanged: () => ++changed}});
+assert.equal(changed, 1);
+assert.deepEqual(flattened(definition.exposes(device)).map((item) => item.property), basicFeatures.map((item) => item.property));
+await definition.onEvent({type: 'stop', data: {ieeeAddr: device.ieeeAddr}});
 
 // Catch firmware/converter schema drift across every attribute, not just a few fixtures.
 const header = await readFile(new URL('../main/haier_zigbee.h', import.meta.url), 'utf8');

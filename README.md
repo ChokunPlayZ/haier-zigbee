@@ -250,11 +250,22 @@ definition/external converter for a new model**; a model string alone does not
 make it a supported device. This repository provides
 [`zigbee2mqtt/ckl-haier.mjs`](zigbee2mqtt/ckl-haier.mjs): copy it to your
 Zigbee2MQTT `data/external_converters/` directory, restart, and reconfigure the
-device. Add any custom model name to its `zigbeeModel` list. The converter binds
-thermostat/fan/private clusters and configures reporting, including the additional
-controls and diagnostics. It adapts exposes to protocol, control method, and
-capability masks. Reconfigure after changing these settings. Coordinator behavior
-has not been hardware-validated. ZHA needs a quirk for the extra features.
+device. Add any custom model name to its `zigbeeModel` list. The default **basic**
+profile shows simple HA controls for Off/Cool, one cooling target, swing off/on, an explicit **AC
+power** switch (ON → Cool; OFF → Off), and a UART-online diagnostic. It does not
+require the AC to report room temperature or optional features. In the device's
+Z2M **Settings (specific)**, choose `feature_profile: full` to enable the advanced
+controls and sensors. `swing_axis` selects vertical (default), horizontal, or both
+for basic swing ON. `room_temperature` can be enabled only if your AC reports it.
+`climate_entity: true` optionally uses a climate card instead of separate controls;
+Z2M then adds a current-temperature placeholder, which stays unknown without a sensor.
+See [profile setup and troubleshooting](docs/zigbee.md#basic-and-full-profiles).
+
+The converter configures reporting and reads mode/target immediately, rather than
+waiting for a changed value. Full mode also binds the fan cluster. Exposes respect
+protocol, control method, and capability masks. Reconfigure after changing these
+settings. Coordinator behavior has not been hardware-validated. ZHA needs a quirk
+for the extra features.
 
 Private cluster **`0xFC00`** exposes display, health, swing, presets, quiet, beeper,
 airflow, cleaning actions/status, telemetry, alarms, metadata, raw packets, and
@@ -278,7 +289,8 @@ transport byte-stuffing/checksum/CRC handling. Service tests use a deterministic
 protocol/RTOS adapter; they are not hardware timing tests.
 
 Converter tests use the real `zigbee-herdsman-converters` APIs and mock endpoints,
-including external-definition preparation with dummy devices and device matching
+including external-definition preparation with dummy devices, device matching,
+real ZCL frame parsing/custom-cluster routing, profiles, and sensorless controls
 (validated with versions 26.108.1 and 26.115.1):
 
 ```sh
