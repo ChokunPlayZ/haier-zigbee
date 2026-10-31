@@ -1,6 +1,15 @@
 #include <cassert>
 #include <iostream>
 #include "../main/ac_service.cpp"
+#include "zigbee_thermostat.h"
+#include "ezbee/zcl/cluster/custom.h"
+#include "ezbee/zcl/cluster/thermostat_desc.h"
+
+static ezb_zcl_custom_cluster_handlers_t thermostat_handlers;
+ezb_err_t ezb_zcl_custom_cluster_handlers_register(const ezb_zcl_custom_cluster_handlers_t *handlers) {
+    thermostat_handlers = *handlers;
+    return EZB_ERR_NONE;
+}
 
 int64_t test_now_ms = 1000;
 struct Event { int32_t id; std::vector<uint8_t> data; };
@@ -152,6 +161,73 @@ static void test_smartair_service() {
     vQueueDelete(commands); commands = nullptr;
 }
 
+static void test_bidirectional_setpoints() {
+    assert(zigbee_thermostat_register() == EZB_ERR_NONE);
+    assert(thermostat_handlers.cluster_id == EZB_ZCL_CLUSTER_ID_THERMOSTAT);
+    assert(thermostat_handlers.cluster_role == EZB_ZCL_CLUSTER_SERVER);
+    auto check = thermostat_handlers.check_value_cb;
+    assert(check);
+    // These attributes alias one target: neither write may be constrained by the other.
+    for (auto id : {EZB_ZCL_ATTR_THERMOSTAT_OCCUPIED_COOLING_SETPOINT_ID,
+                    EZB_ZCL_ATTR_THERMOSTAT_OCCUPIED_HEATING_SETPOINT_ID}) {
+        for (int16_t target = 1600; target <= 3000; target += 50)
+            assert(check(id, 1, &target) == EZB_ZCL_STATUS_SUCCESS);
+        for (int16_t target : {INT16_MIN, -1, 0, 1550, 1601, 2251, 3050, INT16_MAX})
+            assert(check(id, 1, &target) == EZB_ZCL_STATUS_INVALID_VALUE);
+        assert(check(id, 1, nullptr) == EZB_ZCL_STATUS_INVALID_VALUE);
+    }
+    for (unsigned raw = 0; raw <= 255; ++raw) {
+        uint8_t mode = raw;
+        bool valid = raw < 16 && (AC_ALL_MODES & (1U << raw));
+        assert((check(EZB_ZCL_ATTR_THERMOSTAT_SYSTEM_MODE_ID, 1, &mode) == EZB_ZCL_STATUS_SUCCESS) == valid);
+    }
+    int16_t unknown = INT16_MIN;
+    assert(check(EZB_ZCL_ATTR_THERMOSTAT_LOCAL_TEMPERATURE_ID, 1, &unknown) == EZB_ZCL_STATUS_SUCCESS);
+
+    for (auto variant : {HAIER_HON, HAIER_SMARTAIR2}) {
+        for (auto method : {AC_CONTROL_GROUP, AC_CONTROL_SINGLE}) {
+            state = {}; diagnostics = {}; diagnostics.beeper = true;
+            auto c = settings(); c.protocol = variant; c.options.control_method = method;
+            assert(ac_service_start(&c) == ESP_OK);
+            Aircon aircon;
+            auto &protocol = *ProtocolHandler::last;
+            auto packet = status_packet();
+            if (variant == HAIER_SMARTAIR2) {
+                packet.assign(26, 0);
+                packet[0] = 0x6D; packet[1] = 1; packet[3] = 25;
+                packet[13] = 1; packet[15] = 3; packet[19] = 1; packet[25] = 8;
+            }
+            protocol.unsolicited(FrameType::STATUS, packet);
+            for (auto id : {EZB_ZCL_ATTR_THERMOSTAT_OCCUPIED_COOLING_SETPOINT_ID,
+                            EZB_ZCL_ATTR_THERMOSTAT_OCCUPIED_HEATING_SETPOINT_ID}) {
+                for (int16_t target : {2600, 2250, 2200, 1600, 3000, 2400}) {
+                    if (variant == HAIER_HON && method == AC_CONTROL_SINGLE && target % 100) continue;
+                    assert(check(id, 1, &target) == EZB_ZCL_STATUS_SUCCESS);
+                    auto before = ac_get_state().target_temperature;
+                    assert(ac_submit({AC_CMD_TEMPERATURE, target}) == ESP_OK);
+                    aircon.loop();
+                    if (variant == HAIER_HON && method == AC_CONTROL_SINGLE) {
+                        assert(protocol.sent.back().get_sub_command() == 0x5D16);
+                        protocol.reply(FrameType::STATUS, packet); aircon.loop();
+                        assert(protocol.sent.back().get_sub_command() == 0x5D02);
+                        assert(protocol.sent.back().get_data()[1] == target / 100 - 16);
+                        packet[2] = target / 100 - 16; packet[6] &= ~4;
+                    } else {
+                        const auto &sent = protocol.sent.back();
+                        assert(sent.get_sub_command() == (variant == HAIER_HON ? 0x6001 : 0x4D5F));
+                        assert(sent.get_data()[variant == HAIER_HON ? 0 : 23] == target / 100 - 16);
+                        std::copy(sent.get_data(), sent.get_data() + (variant == HAIER_HON ? 10 : 24), packet.begin() + 2);
+                    }
+                    assert(ac_get_state().target_temperature == before); // never optimistic
+                    protocol.reply(FrameType::STATUS, packet);
+                    assert(ac_get_state().target_temperature == target);
+                }
+            }
+            vQueueDelete(commands); commands = nullptr;
+        }
+    }
+}
+
 static void test_queued_axis_controls() {
     state = {}; diagnostics = {}; diagnostics.beeper = true;
     auto c = settings();
@@ -213,6 +289,7 @@ static void test_queued_axis_controls() {
 
 int main() {
     test_service(); test_single_failure_and_monitor(); test_smartair_service();
+    test_bidirectional_setpoints();
     test_queued_axis_controls();
     std::cout << "Haier service tests passed\n";
 }

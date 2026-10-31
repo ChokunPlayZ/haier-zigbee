@@ -10,7 +10,7 @@ add_executable(haier_tests test_haier.cpp ../components/haier/haier_codec.cpp
     ${UPSTREAM}/utils/haier_log.cpp)
 target_include_directories(haier_tests PRIVATE ../components/haier/include ${UPSTREAM})
 target_compile_options(haier_tests PRIVATE -Wall -Wextra -UNDEBUG)
-add_executable(service_tests test_service.cpp ../components/haier/haier_codec.cpp
+add_executable(service_tests test_service.cpp ../main/zigbee_thermostat.c ../components/haier/haier_codec.cpp
     ${UPSTREAM}/protocol/haier_message.cpp ${UPSTREAM}/utils/haier_log.cpp)
 target_include_directories(service_tests PRIVATE stubs ../main ../components/haier/include ${UPSTREAM})
 target_compile_options(service_tests PRIVATE -Wall -Wextra -Wno-unused-variable -Wno-unused-parameter -UNDEBUG)

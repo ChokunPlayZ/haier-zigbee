@@ -6,6 +6,7 @@
 #include <string.h>
 #include "ac_service.h"
 #include "haier_zigbee.h"
+#include "zigbee_thermostat.h"
 #include "esp_log.h"
 #include "esp_zigbee.h"
 #include "ezbee/zha.h"
@@ -200,6 +201,7 @@ static void create_extra_cluster(ezb_af_ep_desc_t endpoint) {
 }
 
 static void create_device(void) {
+    ESP_ERROR_CHECK(zigbee_thermostat_register());
     ezb_af_device_desc_t device = ezb_af_create_device_desc();
     ezb_zha_thermostat_config_t cfg = EZB_ZHA_THERMOSTAT_CONFIG();
     cfg.basic_cfg.power_source = 1; // mains-powered aircon adapter

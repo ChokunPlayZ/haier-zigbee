@@ -248,6 +248,8 @@ and cooling setpoint writes both change it; both attributes reflect the confirme
 target. This is not a two-setpoint/deadband thermostat. Fan Off powers off the AC;
 fan-speed writes alone do not turn it on. Local temperature becomes unknown
 (`0x8000`) when UART is offline; other values retain the last confirmed state.
+If valid setpoint decreases fail with `INVALID_VALUE`, update the firmware to fix
+the SDK's two-setpoint validation; see [troubleshooting](docs/zigbee.md#setpoint-decreases-rejected-with-invalid_value).
 
 ZHA can use standard thermostat/fan clusters; actual discovery and supported-mode
 presentation still need hardware testing. **Zigbee2MQTT normally needs a device
@@ -296,8 +298,10 @@ ctest --test-dir build-host --output-on-failure
 ```
 
 Tests cover both protocol layouts, presets, airflow, cleaning trigger safety,
-single-parameter plans, capability filtering, extended sensors, alarms, metadata,
-v1 configuration migration, queue/failure/reconnection behavior, and upstream
+single-parameter plans, independent/queued swing axes, Eco flags, capability
+filtering, extended sensors, alarms, metadata,
+v1 configuration migration, bidirectional Zigbee setpoint validation/UART plans,
+queue/failure/reconnection behavior, and upstream
 transport byte-stuffing/checksum/CRC handling. Service tests use a deterministic
 protocol/RTOS adapter; they are not hardware timing tests.
 

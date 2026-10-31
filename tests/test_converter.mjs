@@ -156,6 +156,20 @@ assert.deepEqual(calls.at(-1), ['write', 'hvacThermostat', {systemMode: 0}]);
 await climateTo.convertSet(endpoint, 'occupied_cooling_setpoint', 24.5, basicMeta);
 assert.deepEqual(calls.at(-1), ['write', 'hvacThermostat', {occupiedCoolingSetpoint: 2450}]);
 
+const setpoints = [['occupied_heating_setpoint', 'occupiedHeatingSetpoint'], ['occupied_cooling_setpoint', 'occupiedCoolingSetpoint']];
+// Decreases must send the absolute lower target, not a delta or an unchanged value.
+for (const [key, attribute] of setpoints) {
+    for (const target of [26, 22, 21, 30, 16]) {
+        await climateTo.convertSet(endpoint, key, target, {device, options: {}});
+        assert.deepEqual(calls.at(-1), ['write', 'hvacThermostat', {[attribute]: target * 100}]);
+        const thermostat = Zcl.Utils.getCluster('hvacThermostat');
+        const write = Zcl.Frame.create(Zcl.FrameType.GLOBAL, Zcl.Direction.CLIENT_TO_SERVER, true, undefined, 3, 'write', 'hvacThermostat',
+            [{attrId: Zcl.Utils.getClusterAttribute(thermostat, attribute).ID, dataType: 0x29, attrData: target * 100}]);
+        const parsed = Zcl.Frame.fromBuffer(0x0201, write.header, write.toBuffer());
+        assert.equal(parsed.payload[0].attrData, target * 100);
+    }
+}
+
 await assert.rejects(powerTo.convertSet(endpoint, 'ac_power', '', basicMeta));
 await assert.rejects(climateTo.convertSet(endpoint, 'system_mode', 'heat', basicMeta));
 await climateTo.convertSet(endpoint, 'system_mode', 'dry', basicMeta);

@@ -41,6 +41,21 @@ thermostat definition may subsequently fail on optional attributes such as
 `runningState`; this converter deliberately configures only the implemented
 standard thermostat attributes.
 
+## Setpoint decreases rejected with `INVALID_VALUE`
+
+If Z2M logs a valid write such as `occupiedCoolingSetpoint: 2200` (22 °C) but the
+device replies `INVALID_VALUE`, update and flash the firmware. Older firmware
+used the SDK's two-setpoint thermostat validator while mirroring the AC's single
+target into both heating and cooling attributes. That validator rejects a cooling
+target below the heating target (and a heating target above the cooling target),
+before the command reaches UART. Setting the deadband to zero alone cannot fix it.
+
+The firmware now validates each alias independently within 16–30 °C in 0.5 °C
+steps; hOn single control still requires whole degrees. Both attributes continue
+to report only the confirmed AC target. No converter workaround, factory reset,
+or re-pairing is needed. Thermostat control uses attribute writes; weekly schedules
+and cluster-specific setpoint commands are not implemented.
+
 ## Basic and full profiles
 
 The converter defaults to **`feature_profile: basic`** for everyday cooling/drying/fan-only
