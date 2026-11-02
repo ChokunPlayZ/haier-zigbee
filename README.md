@@ -30,6 +30,13 @@ table and configuration-preserving instructions for the
 converter and documentation. See [flashing/updating](docs/flashing.md),
 the [changelog](CHANGELOG.md) and the [maintainer release checklist](docs/releasing.md).
 
+## First-time setup
+
+Follow the [step-by-step installation guide](docs/getting-started.md) from firmware
+download and flashing through UART configuration, Zigbee2MQTT converter setup,
+pairing, safe AC wiring, and confirmed control. Each stage has a checkpoint,
+with troubleshooting and optional Home Assistant/HomeKit setup at the end.
+
 ## Wiring — read before connecting
 
 The Haier connector that looks like USB **does not speak USB**. Never plug a

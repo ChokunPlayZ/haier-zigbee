@@ -29,7 +29,8 @@ class ReleaseTests(unittest.TestCase):
         self.build = self.root / "build"
         self.output = self.root / "dist"
         for name in ["VERSION", "LICENSE", "THIRD_PARTY.md", "README.md", "CHANGELOG.md",
-                     "docs/zigbee.md", "docs/parity.md", "docs/releasing.md", "docs/flashing.md",
+                     "docs/getting-started.md", "docs/zigbee.md", "docs/parity.md",
+                     "docs/releasing.md", "docs/flashing.md",
                       "zigbee2mqtt/ckl-haier.mjs", "partitions.csv", "sdkconfig.defaults", "dependencies.lock",
                       "CMakePresets.json",
                      "components/haier_protocol/upstream/LICENSE"]:

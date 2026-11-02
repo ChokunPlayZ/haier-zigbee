@@ -4,6 +4,10 @@
 Disconnect the adapter from the AC during flashing. The development board's native
 USB port is not the AC's USB-shaped UART connector.
 
+For a first installation, follow the [complete setup walkthrough](getting-started.md)
+for flashing, UART configuration, Zigbee2MQTT pairing, AC wiring and control checks.
+This page also covers preserving an existing installation during updates.
+
 ## Choose and verify
 
 1. Use the release's download table to select firmware for the **actual chip** on your board:

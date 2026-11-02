@@ -1,5 +1,8 @@
 # Zigbee interface
 
+For first-time setup, use the [step-by-step installation guide](getting-started.md)
+to flash, configure UART, load the converter, pair, and verify actual AC control.
+
 Endpoint **1**, HA profile `0x0104`, thermostat device `0x0301`; mains-powered
 router. Standard thermostat `0x0201` and fan `0x0202` remain usable without a
 custom integration. Extra features use private cluster **`0xFC00`**, with ordinary

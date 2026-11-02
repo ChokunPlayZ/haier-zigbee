@@ -109,7 +109,8 @@ def package(build_dir, output_dir, root=ROOT):
     files[f"{PROJECT}.elf"] = read_build_file(build_dir, description["app_elf"])
     files.update(license_files(root, description))
     for name in ["VERSION", "LICENSE", "THIRD_PARTY.md", "README.md", "CHANGELOG.md",
-                 "docs/zigbee.md", "docs/parity.md", "docs/releasing.md", "docs/flashing.md",
+                 "docs/getting-started.md", "docs/zigbee.md", "docs/parity.md",
+                 "docs/releasing.md", "docs/flashing.md",
                  "zigbee2mqtt/ckl-haier.mjs", "partitions.csv", "sdkconfig.defaults",
                  "CMakePresets.json"]:
         files[name] = (root / name).read_bytes()
