@@ -26,7 +26,13 @@ jobs:
       - name: Check release tag
         if: github.ref_type == 'tag'
         shell: bash
-        run: test "$GITHUB_REF_NAME" = "v$(cat VERSION)"
+        run: |
+          expected_tag="v$(cat VERSION)"
+          if [[ "$GITHUB_REF_NAME" != "$expected_tag" ]]; then
+            printf 'Tag %s does not match VERSION at this commit. Expected %s.\n' \
+              "$GITHUB_REF_NAME" "$expected_tag" >&2
+            exit 1
+          fi
       - name: Configure host tests
         run: cmake -S tests -B build-host -DHAIER_SANITIZE=ON -DCMAKE_BUILD_TYPE=Debug
       - name: Build host tests
@@ -99,7 +105,7 @@ jobs:
           pattern: ckl-haier-zigbee-*
           path: dist
           merge-multiple: true
-      - name: Validate assets and generate firmware table and update instructions
+      - name: Validate assets and generate flashing instructions
         env:
           REPOSITORY_URL: ${{ github.server_url }}/${{ github.repository }}
           RELEASE_TAG: ${{ github.ref_name }}

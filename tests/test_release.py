@@ -95,6 +95,19 @@ class ReleaseTests(unittest.TestCase):
                 self.assertEqual(application.read_bytes(), (self.build / f"{release.PROJECT}.bin").read_bytes())
                 self.assertEqual(application.with_suffix(".bin.sha256").read_text(),
                                  f"{release.sha256(application.read_bytes())}  {application.name}\n")
+                factory = archive.with_name(f"{archive.stem}-factory.bin")
+                merged = factory.read_bytes()
+                self.assertEqual(factory.with_suffix(".bin.sha256").read_text(),
+                                 f"{release.sha256(merged)}  {factory.name}\n")
+                end = 0
+                for address, name in ((offset, "bootloader/bootloader.bin"),
+                                      (0x8000, "partition_table/partition-table.bin"),
+                                      (0x20000, f"{release.PROJECT}.bin")):
+                    data = (self.build / name).read_bytes()
+                    self.assertEqual(merged[end:address], b"\xff" * (address - end))
+                    end = address + len(data)
+                    self.assertEqual(merged[address:end], data)
+                self.assertEqual(len(merged), end)
                 with zipfile.ZipFile(archive) as bundle:
                     manifest = json.loads(bundle.read("manifest.json"))
                     self.assertEqual(manifest["target"], target)
@@ -233,6 +246,8 @@ class ReleaseTests(unittest.TestCase):
         for asset in self.output.iterdir():
             self.assertIn(f"/releases/download/v{self.description['project_version']}/{asset.name})", notes)
         self.assertIn("https://t.ckl.moe/esp-flasher", notes)
+        self.assertIn("First install (`0x0`)", notes)
+        self.assertIn("--no-stub write-flash 0x0 ckl-haier", notes)
         self.assertIn("0x20000", notes)
         self.assertIn("same partition layout", notes)
         self.assertIn("do not click **Erase Flash**", notes)
@@ -252,7 +267,7 @@ class ReleaseTests(unittest.TestCase):
 
     def test_release_notes_reject_corrupted_assets(self):
         self.package_all()
-        for suffix in (".zip", "-app.bin"):
+        for suffix in (".zip", "-app.bin", "-factory.bin"):
             with self.subTest(suffix=suffix):
                 asset = next(self.output.glob(f"*esp32c5{suffix}"))
                 original = asset.read_bytes()
@@ -267,6 +282,16 @@ class ReleaseTests(unittest.TestCase):
         asset.write_bytes(b"different build")
         asset.with_suffix(".bin.sha256").write_text(f"{release.sha256(asset.read_bytes())}  {asset.name}\n")
         with self.assertRaisesRegex(ValueError, "does not match bundle"):
+            self.notes()
+
+    def test_release_notes_reject_factory_image_with_wrong_padding(self):
+        self.package_all()
+        asset = next(self.output.glob("*esp32c5-factory.bin"))
+        data = bytearray(asset.read_bytes())
+        data[0x9000] = 0
+        asset.write_bytes(data)
+        asset.with_suffix(".bin.sha256").write_text(f"{release.sha256(data)}  {asset.name}\n")
+        with self.assertRaisesRegex(ValueError, "Factory image does not match bundle"):
             self.notes()
 
     def test_release_notes_reject_dirty_build(self):

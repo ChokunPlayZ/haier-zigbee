@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.2 — experimental pre-release
+
+- Added single-file factory images and SHA-256 checksums for all six MCU targets.
+  Flash the matching factory image at `0x0` on a blank module.
+- Matched the firmware version to the release tag and added a diagnostic that
+  prints the expected and actual tags when they differ.
+
 ## 0.1.0 — experimental pre-release
 
 First release candidate for bench testing, not a hardware-qualified production release.

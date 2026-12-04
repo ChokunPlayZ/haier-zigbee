@@ -19,23 +19,38 @@ This page also covers preserving an existing installation during updates.
    The default C5 build requires silicon revision **v1.0–v1.99**
    (C6/H21/H4/S31: **v0.0–v0.99**, H2: **v0.0–v1.99**). Let esptool check
    compatibility; never bypass its target/revision checks with `--force`.
-2. For an existing installation with this project's unchanged partition map,
-   download `ckl-haier-zigbee-VERSION-TARGET-app.bin` for an app-only update.
-   For a first install or a full firmware refresh, download the complete
-   `ckl-haier-zigbee-VERSION-TARGET.zip` bundle instead.
-   Download the matching `.bin.sha256` or `.zip.sha256` file and verify it:
+2. Choose the file for your installation:
+   - **Blank module:** `ckl-haier-zigbee-VERSION-TARGET-factory.bin` at **`0x0`**.
+   - **App-only update with the same partition map:**
+     `ckl-haier-zigbee-VERSION-TARGET-app.bin` at **`0x20000`**.
+   - **Split-image install or refresh:** `ckl-haier-zigbee-VERSION-TARGET.zip`.
+     The bundle also contains the Zigbee2MQTT converter.
+
+   Download the matching `.sha256` file and verify it. For example:
 
    ```sh
    # macOS (Linux: sha256sum -c instead)
-   shasum -a 256 -c ckl-haier-zigbee-VERSION-esp32c5.zip.sha256
-   # Or, for an app-only update:
-   shasum -a 256 -c ckl-haier-zigbee-VERSION-esp32c5-app.bin.sha256
+   shasum -a 256 -c ckl-haier-zigbee-VERSION-esp32c5-factory.bin.sha256
    ```
 
 3. If using a bundle, extract into a new directory, open a terminal **in that
    directory**, and verify the contents with `shasum -a 256 -c SHA256SUMS`
    (Linux: `sha256sum -c SHA256SUMS`).
    Checksums detect corruption; obtain the archive and checksum from a trusted source.
+
+## Flash a blank module
+
+The factory image combines the bootloader, partition table and app at the offsets
+for your MCU. Flash it as a **single file at `0x0`** on every supported target.
+Its padding overwrites the NVS and PHY regions, including saved configuration and
+Zigbee pairing when present. Use the app-only or split-image instructions below
+for an existing installation whose settings you want to keep.
+
+In the [web flash tool](https://t.ckl.moe/esp-flasher), connect to the board,
+confirm the detected MCU, and add the factory image at **`0x0`**. Under
+**Flash Options**, keep the default flash mode and frequency and leave
+**Erase entire flash before writing** unchecked. If your release predates factory
+images, use the [split-image instructions](#flash-with-esptool).
 
 ## Update without losing configuration (web flash tool)
 
@@ -72,14 +87,20 @@ Use the ESP-IDF **6.1** Python environment, which includes a compatible esptool.
 Alternatively, create a Python virtual environment and install `esptool==5.4.0`.
 Close minicom/serial monitors first. Connect only the board's native USB port.
 
+For a **blank module** (replace the chip, serial port and filename):
+
+```sh
+python -m esptool --chip esp32c5 --port /dev/cu.usbmodemXXXX --no-stub write-flash 0x0 ckl-haier-zigbee-VERSION-esp32c5-factory.bin
+```
+
 For an **app-only update** (replace the chip, serial port and filename):
 
 ```sh
 python -m esptool --chip esp32c5 --port /dev/cu.usbmodemXXXX --no-stub write-flash 0x20000 ckl-haier-zigbee-VERSION-esp32c5-app.bin
 ```
 
-For a **first install or full split-image refresh**, run from the extracted bundle
-directory (replace the chip and serial port):
+For a **split-image install or refresh**, run from the extracted bundle directory
+(replace the chip and serial port):
 
 ```sh
 python -m esptool --chip esp32c5 --port /dev/cu.usbmodemXXXX --no-stub write-flash @flash_args
@@ -87,11 +108,11 @@ python -m esptool --chip esp32c5 --port /dev/cu.usbmodemXXXX --no-stub write-fla
 ```
 
 `flash_args` contains the target-specific offsets and flash settings from ESP-IDF.
+In PowerShell, quote the last argument as `'@flash_args'`.
 Do not combine files from different builds or flash the application binary at
-address zero. No merged full-flash image is supplied: its padding could overwrite
-NVS credentials and calibration data between firmware segments.
+address zero.
 
-For a first install in the web flash tool, extract the matching bundle and use
+To flash the split bundle in the web flash tool, extract it and use
 **Add Binary File** to supply these three files as separate rows. Keep full-chip
 erase disabled; use the mode/frequency/size from the bundle's `flash_args` rather
 than guessing board defaults. Use the CLI if the browser tool cannot apply them.

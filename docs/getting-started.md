@@ -34,18 +34,20 @@ computer. Keep the adapter completely disconnected from the AC through step 7.
 protocol, and how the adapter will be powered without connecting two 5 V supplies.
 There is no universal GPIO pair or connector pinout for every board and AC.
 
-## 2. Download and verify the firmware bundle
+## 2. Download and verify the firmware
 
 1. Open the project's [releases](https://github.com/ChokunPlayZ/haier-zigbee/releases)
-   and select a release with a bundle for your actual chip.
-2. Download **both** `ckl-haier-zigbee-VERSION-TARGET.zip` and its matching
-   `.zip.sha256` file. For example, use the `esp32c6` bundle for an ESP32-C6.
-   Replace `VERSION` and `TARGET` with the values in the downloaded filenames.
-   A first installation needs the complete bundle; the `-app.bin` alone is an update.
-3. Verify the archive from the download directory:
+   and select a release for your actual chip. For example, choose `esp32c6`
+   files for an ESP32-C6.
+2. Download `ckl-haier-zigbee-VERSION-TARGET-factory.bin` for flashing a blank
+   board and `ckl-haier-zigbee-VERSION-TARGET.zip` for the Zigbee2MQTT converter
+   used in step 5. Download the matching `.sha256` for each file. If that release
+   only offers split images for first installations, download the ZIP and its checksum.
+3. Verify the downloads from the download directory:
 
    ```sh
    # macOS; replace VERSION with the downloaded version
+   shasum -a 256 -c ckl-haier-zigbee-VERSION-esp32c6-factory.bin.sha256
    shasum -a 256 -c ckl-haier-zigbee-VERSION-esp32c6.zip.sha256
    # Linux: use sha256sum -c with the same checksum filename instead
    ```
@@ -58,8 +60,8 @@ There is no universal GPIO pair or connector pinout for every board and AC.
    # Linux: sha256sum -c SHA256SUMS
    ```
 
-On Windows, compare the archive's SHA-256 from `Get-FileHash -Algorithm SHA256`
-with the matching checksum file. Obtain the firmware and checksums from a trusted
+On Windows, compare each download's SHA-256 from `Get-FileHash -Algorithm SHA256`
+with its matching checksum file. Obtain the firmware and checksums from a trusted
 source; a checksum detects corruption, not who published a file.
 
 If no suitable release bundle is available, follow
@@ -72,39 +74,25 @@ the target you intend to flash. Do not mix files from different bundles.
 ## 3. Flash the board over native USB
 
 Connect only the board's native USB port to the computer. Close serial terminals
-and any other application using that port. Choose **one** flashing method.
+and any other application using that port. Use the factory image on a **blank
+module**. It overwrites stored configuration and Zigbee pairing. For earlier
+releases, follow the [split-image instructions](flashing.md#flash-with-esptool).
+Choose **one** flashing method.
 
 ### Option A: web flash tool
 
 1. In desktop Chrome or Edge, open the project's
    [ESP32/8266 Flash Tool](https://t.ckl.moe/esp-flasher) and connect to the board.
-2. Confirm that the detected chip matches the bundle. Never override a chip or
-   silicon-revision mismatch with `--force`.
-3. Use **Add Binary File** to create three rows using files from the extracted ZIP:
-
-   | File | Flash offset |
-   | --- | --- |
-   | `bootloader/bootloader.bin` | Use the MCU-specific offset below |
-   | `partition_table/partition-table.bin` | `0x8000` |
-   | `ckl_haier_zigbee.bin` | `0x20000` |
-
-   | MCU | Bootloader offset |
-   | --- | --- |
-   | ESP32-C5 | `0x2000` |
-   | ESP32-C6 | `0x0` |
-   | ESP32-H2 | `0x0` |
-   | ESP32-H21 (preview) | `0x0` |
-   | ESP32-H4 (preview) | `0x2000` |
-   | ESP32-S31 (preview) | `0x2000` |
-
-4. Read the bundle's `flash_args` and use its **flash mode, frequency and size**.
-   Leave **Erase entire flash before writing** unchecked and do not use
-   **Erase Flash**. Do not add `manifest.json`, the ELF, or any NVS/PHY image.
+2. Confirm that the detected chip matches the downloaded image. Never override a
+   chip or silicon-revision mismatch with `--force`.
+3. Select the **Factory .bin** in a single row and set **Offset** to **`0x0`**.
+4. Under **Flash Options**, keep the default flash mode and frequency and leave
+   **Erase entire flash before writing** unchecked.
 5. Flash and wait for completion, then disconnect the browser's serial connection.
    Reset the board into normal boot if it does not restart automatically.
 
-If the tool cannot detect your chip/revision or apply the bundle's settings, use
-Option B. Browser support may lag behind preview silicon.
+If the tool cannot detect your chip/revision, use Option B. Browser support may
+lag behind preview silicon.
 
 ### Option B: esptool CLI
 
@@ -123,17 +111,14 @@ with `haier-flash-venv\Scripts\Activate.ps1` in PowerShell, and use a port such 
 `COM5`. See Espressif's [installation guide](https://docs.espressif.com/projects/esptool/en/latest/esp32/installation.html)
 for environment setup.
 
-From the extracted directory containing `flash_args`, flash all three images:
+From the directory containing the downloaded factory image, run:
 
 ```sh
-python -m esptool --chip esp32c6 --port /dev/cu.usbmodemXXXX --no-stub write-flash @flash_args
+python -m esptool --chip esp32c6 --port /dev/cu.usbmodemXXXX --no-stub write-flash 0x0 ckl-haier-zigbee-VERSION-esp32c6-factory.bin
 ```
 
-Replace `esp32c6` with your bundle's target and the port with your board's port
+Replace the target and filename with your download's values and use your board's port
 (usually `/dev/cu.usbmodem…` on macOS, `/dev/ttyACM0` on Linux, or `COM5` on Windows).
-In PowerShell, quote the last argument as `'@flash_args'` so it is passed literally.
-`flash_args` supplies the matching offsets and settings. Do not run a full-chip
-erase or write the application at address zero.
 
 If connection fails, follow your board's download-mode instructions. On boards
 with BOOT and RESET buttons this commonly means holding BOOT, pressing/releasing
@@ -390,8 +375,8 @@ whole-degree AC. See the [profile/HomeKit details](zigbee.md#basic-and-full-prof
 | Symptom | Next action |
 | --- | --- |
 | No serial port or cannot connect to flash | Check the data cable and native USB port, close other serial clients, and follow the board's download-mode instructions. Check OS serial permissions/drivers if needed. |
-| Wrong chip or silicon revision reported | Stop and obtain the matching bundle. Do not force another target. |
-| Flash completes but no console prompt | Reset without holding BOOT, check whether the port changed, disconnect the flasher, and disable terminal flow control. Confirm all three first-install images used the correct offsets. |
+| Wrong chip or silicon revision reported | Stop and obtain the matching firmware. Do not force another target. |
+| Flash completes but no console prompt | Reset without holding BOOT, check whether the port changed, disconnect the flasher, and disable terminal flow control. Confirm the factory image was flashed at `0x0` or the split images used the offsets in `flash_args`. |
 | `Error: ESP_ERR_INVALID_ARG` when saving UART settings | Use numeric, distinct, safe GPIOs; ESP TX must support output. Native USB pins are rejected. Refer to the board schematic. |
 | `zigbee join` returns `ESP_ERR_INVALID_STATE` | Check `zigbee status`. Wait for `Ready: yes`; reboot if initialization failed. `Joined: yes` means join is unnecessary. |
 | Pairing fails or interview never completes | Enable permit-join, keep the board in range, check coordinator logs, and explicitly retry `zigbee join` if still unjoined. |

@@ -1,4 +1,4 @@
-"""Package an ESP-IDF build without merging across persistent-data partitions."""
+"""Package split images, an app-only update and a factory image from an ESP-IDF build."""
 
 import argparse
 import hashlib
@@ -22,6 +22,22 @@ def json_bytes(value):
 
 def sha256(data):
     return hashlib.sha256(data).hexdigest()
+
+
+def merge_flash_images(images):
+    """Lay out flash segments from address zero, preserving the built image headers."""
+    merged = bytearray()
+    for offset, data in sorted(images.items()):
+        if offset < len(merged):
+            raise ValueError("Overlapping flash images")
+        merged.extend(b"\xff" * (offset - len(merged)))
+        merged.extend(data)
+    return bytes(merged)
+
+
+def write_asset(path, data):
+    path.write_bytes(data)
+    path.with_suffix(f"{path.suffix}.sha256").write_text(f"{sha256(data)}  {path.name}\n")
 
 
 def read_build_file(build_dir, name):
@@ -90,8 +106,8 @@ def package(build_dir, output_dir, root=ROOT):
             != {"--flash-mode", "--flash-size", "--flash-freq"}
             or any(not re.fullmatch(r"[A-Za-z0-9]+", value) for value in options[1::2])):
         raise ValueError("Unexpected flash options; erase/encryption/custom flags are not supported")
-    # Fixed partition layout: never distribute an NVS/PHY image or a merged image
-    # whose padding would erase settings, credentials, or calibration data.
+    # Distribute only firmware segments. The factory image pads the gaps with
+    # erased bytes, so it is suitable for blank modules rather than updates.
     expected = {
         TARGETS[target]: "bootloader/bootloader.bin",
         0x8000: "partition_table/partition-table.bin",
@@ -106,6 +122,7 @@ def package(build_dir, output_dir, root=ROOT):
         limit = 0x8000 if offset < 0x8000 else 0x9000 if offset == 0x8000 else 0x200000
         if not files[name] or offset + len(files[name]) > limit:
             raise ValueError(f"Empty or oversized flash image: {name}")
+    factory = merge_flash_images({offset: files[name] for offset, name in expected.items()})
     files[f"{PROJECT}.elf"] = read_build_file(build_dir, description["app_elf"])
     files.update(license_files(root, description))
     for name in ["VERSION", "LICENSE", "THIRD_PARTY.md", "README.md", "CHANGELOG.md",
@@ -144,10 +161,8 @@ def package(build_dir, output_dir, root=ROOT):
             bundle.writestr(info, data)
     archive.with_suffix(".zip.sha256").write_text(f"{sha256(archive.read_bytes())}  {archive.name}\n")
     # App-only updates never touch the bootloader, partition table or saved data.
-    application = output_dir / f"{archive.stem}-app.bin"
-    application.write_bytes(files[f"{PROJECT}.bin"])
-    application.with_suffix(".bin.sha256").write_text(
-        f"{sha256(application.read_bytes())}  {application.name}\n")
+    write_asset(output_dir / f"{archive.stem}-app.bin", files[f"{PROJECT}.bin"])
+    write_asset(output_dir / f"{archive.stem}-factory.bin", factory)
     return archive
 
 

@@ -13,7 +13,7 @@ port to Zigbee. No Wi-Fi, cloud, Arduino, or ESPHome runtime is needed.
 - Standard Zigbee Home Automation thermostat + fan-control server, endpoint 1;
   mains-powered **router**, not a coordinator. Join an existing HA/Zigbee network.
 
-**Status:** experimental `0.1.0` pre-release; compile/host-test results are not hardware validation.
+**Status:** experimental `0.1.2` pre-release; compile/host-test results are not hardware validation.
 Verify the exact AC protocol, board wiring, and coordinator behavior on the bench.
 The Haier controls, sensors, diagnostics, and protocol options from the pinned
 `haier-esphome` reference are implemented; see the [parity matrix](docs/parity.md)
@@ -23,11 +23,11 @@ Validated locally: all six profiles build and package with ESP-IDF 6.1, plus
 host tests with address and undefined-behavior sanitizers enabled. Nothing was
 flashed or hardware-qualified; preview SoCs need particular care with board/silicon revisions.
 
-Version tags automatically publish release assets for all six chips: app-only update
-images, complete bundles and SHA-256 checksums. Release notes include a download
-table and configuration-preserving instructions for the
-[web flash tool](https://t.ckl.moe/esp-flasher). Bundles include the Zigbee2MQTT
-converter and documentation. See [flashing/updating](docs/flashing.md),
+Version tags automatically publish release assets for all six chips: single-file
+factory images for blank modules, app-only update images, split-image bundles and
+SHA-256 checksums. Release notes include a download table and
+[web flash tool](https://t.ckl.moe/esp-flasher) instructions. Bundles include the
+Zigbee2MQTT converter and documentation. See [flashing/updating](docs/flashing.md),
 the [changelog](CHANGELOG.md) and the [maintainer release checklist](docs/releasing.md).
 
 ## First-time setup

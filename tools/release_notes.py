@@ -6,7 +6,7 @@ from pathlib import Path
 from urllib.parse import quote
 import zipfile
 
-from tools.package_release import PROJECT, ROOT, TARGETS, sha256
+from tools.package_release import PROJECT, ROOT, TARGETS, merge_flash_images, sha256
 
 
 PREVIEW_TARGETS = {"esp32h21", "esp32h4", "esp32s31"}
@@ -24,8 +24,8 @@ def render(assets_dir, repository_url, tag, root=ROOT):
     rows, expected_assets, revisions = [], set(), set()
     for target, bootloader_offset in TARGETS.items():
         stem = f"ckl-haier-zigbee-{version}-{target}"
-        archive, application = f"{stem}.zip", f"{stem}-app.bin"
-        for name in (archive, application):
+        archive, application, factory = f"{stem}.zip", f"{stem}-app.bin", f"{stem}-factory.bin"
+        for name in (archive, application, factory):
             checksum = f"{name}.sha256"
             expected_assets.update((name, checksum))
             data = (assets_dir / name).read_bytes()
@@ -37,23 +37,27 @@ def render(assets_dir, repository_url, tag, root=ROOT):
                     or manifest["project"] != PROJECT or manifest["source_dirty"] is not False):
                 raise ValueError(f"Not a clean release build: {archive}")
             expected_flash = {
-                f"{bootloader_offset:#x}": "bootloader/bootloader.bin",
-                "0x8000": "partition_table/partition-table.bin",
-                "0x20000": f"{PROJECT}.bin",
+                bootloader_offset: "bootloader/bootloader.bin",
+                0x8000: "partition_table/partition-table.bin",
+                0x20000: f"{PROJECT}.bin",
             }
-            if manifest["flash_files"] != expected_flash:
+            if manifest["flash_files"] != {f"{offset:#x}": name for offset, name in expected_flash.items()}:
                 raise ValueError(f"Unexpected flash layout: {archive}")
+            flash_images = {offset: bundle.read(name) for offset, name in expected_flash.items()}
             data = (assets_dir / application).read_bytes()
-            if (data != bundle.read(f"{PROJECT}.bin")
+            if (data != flash_images[0x20000]
                     or sha256(data) != manifest["sha256"][f"{PROJECT}.bin"]):
                 raise ValueError(f"Application does not match bundle: {application}")
+            if (assets_dir / factory).read_bytes() != merge_flash_images(flash_images):
+                raise ValueError(f"Factory image does not match bundle: {factory}")
             revisions.add(manifest["source_revision"])
         chip = f"ESP32-{target[5:].upper()}"
         status = "Preview" if target in PREVIEW_TARGETS else "Supported"
         rows.append(
-            f"| {chip} | {status} | [App .bin]({download_url}/{application}) | "
-            f"[Bundle .zip]({download_url}/{archive}) | "
-            f"[App]({download_url}/{application}.sha256) · [Bundle]({download_url}/{archive}.sha256) |")
+            f"| {chip} | {status} | [Factory .bin]({download_url}/{factory}) | "
+            f"[App .bin]({download_url}/{application}) | [Bundle .zip]({download_url}/{archive}) | "
+            f"[Factory]({download_url}/{factory}.sha256) · [App]({download_url}/{application}.sha256) · "
+            f"[Bundle]({download_url}/{archive}.sha256) |")
     if len(revisions) != 1:
         raise ValueError("Release bundles come from different source revisions")
     if {path.name for path in assets_dir.iterdir()} != expected_assets:
@@ -66,9 +70,25 @@ def render(assets_dir, repository_url, tag, root=ROOT):
         "**Experimental firmware:** builds are not hardware qualification. Choose the exact MCU; "
         "H21, H4 and S31 are preview targets. At least 2 MB flash is required.",
         "",
-        "| MCU | Status | Update image (`0x20000`) | Complete bundle | SHA-256 |",
-        "| --- | --- | --- | --- | --- |",
+        "| MCU | Status | First install (`0x0`) | Update (`0x20000`) | Split bundle | SHA-256 |",
+        "| --- | --- | --- | --- | --- | --- |",
         *rows,
+        "",
+        "### Flash a blank module",
+        "",
+        "Download the matching **Factory .bin** and verify its SHA-256 checksum. Disconnect the "
+        "adapter from the AC and connect the board's native USB port. In the "
+        "[ESP flash tool](https://t.ckl.moe/esp-flasher), select the factory image as a single file "
+        "at **`0x0`**, keep the image's flash settings, and leave full-chip erase unchecked. "
+        "Use this image on blank modules. It overwrites saved settings and Zigbee pairing "
+        "on an existing installation.",
+        "",
+        "With esptool (replace target, port and filename):",
+        "",
+        "```sh",
+        f"python -m esptool --chip esp32c6 --port PORT --no-stub write-flash 0x0 "
+        f"ckl-haier-zigbee-{version}-esp32c6-factory.bin",
+        "```",
         "",
         "### Update without losing configuration",
         "",
@@ -95,10 +115,8 @@ def render(assets_dir, repository_url, tag, root=ROOT):
         f"ckl-haier-zigbee-{version}-esp32c6-app.bin",
         "```",
         "",
-        "**First install/recovery:** use the matching complete bundle and its split-image "
-        "`flash_args` (bootloader offsets differ by MCU). Never flash an app image at zero or "
-        "merge/pad images across saved-data partitions. The bundle also contains the "
-        "Zigbee2MQTT converter, licenses, debug ELF and documentation. "
+        "The split bundle supports a full firmware refresh using its target-specific "
+        "`flash_args`. It also contains the Zigbee2MQTT converter, licenses, debug ELF and documentation. "
         f"See the [flashing guide]({docs_url}) for offsets, backups and compatibility checks. "
         "Layout changes, firmware from another project and downgrades need a separate migration plan; "
         "configuration compatibility is not guaranteed. OTA updates are not implemented.",
